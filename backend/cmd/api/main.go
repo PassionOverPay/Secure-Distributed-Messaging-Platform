@@ -18,6 +18,7 @@ import (
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/postgres"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/rabbitmq"
 	redisstore "github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/redis"
+	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/messaging"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/realtime"
 )
 
@@ -126,6 +127,11 @@ func run() error {
 	authHandler := auth.NewHTTPHandler(authService)
 	authHandler.SetSessionConnectionManager(connectionManager)
 	authHandler.RegisterRoutes(mux)
+	messageService := messaging.NewSubmissionService(postgres.NewMessageRepository(databasePool))
+	mux.Handle(
+		"/conversations/{conversation_id}/messages",
+		authService.AuthenticationMiddleware(messaging.NewHTTPHandler(messageService)),
+	)
 	mux.Handle("/ws", webSocketHandler)
 
 	address := net.JoinHostPort("127.0.0.1", settings.APIPort)

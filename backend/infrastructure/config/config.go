@@ -7,7 +7,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -20,6 +22,11 @@ type Config struct {
 	DatabaseURL             string
 	OTPHMACSecret           []byte
 	WebSocketAllowedOrigins []string
+	OutboxPollInterval      time.Duration
+	OutboxBatchSize         int
+	OutboxLeaseDuration     time.Duration
+	OutboxRetryBaseDelay    time.Duration
+	OutboxRetryMaxDelay     time.Duration
 }
 
 func Load() (Config, error) {
@@ -86,6 +93,32 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	outboxPollInterval, err := durationSetting("OUTBOX_POLL_INTERVAL", time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	outboxBatchSize, err := integerSetting("OUTBOX_BATCH_SIZE", 50)
+	if err != nil {
+		return Config{}, err
+	}
+	outboxLeaseDuration, err := durationSetting("OUTBOX_LEASE_DURATION", 30*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	outboxRetryBaseDelay, err := durationSetting("OUTBOX_RETRY_BASE_DELAY", time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	outboxRetryMaxDelay, err := durationSetting("OUTBOX_RETRY_MAX_DELAY", 5*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	if outboxBatchSize < 1 || outboxPollInterval < time.Microsecond ||
+		outboxLeaseDuration < time.Microsecond || outboxRetryBaseDelay < time.Microsecond ||
+		outboxRetryMaxDelay < outboxRetryBaseDelay {
+		return Config{}, errors.New("outbox settings must be positive and retry max must be at least the retry base")
+	}
+
 	return Config{
 		APIPort:                 apiPort,
 		RabbitMQURL:             rabbitMQURL,
@@ -94,7 +127,36 @@ func Load() (Config, error) {
 		DatabaseURL:             databaseURL,
 		OTPHMACSecret:           otpHMACSecret,
 		WebSocketAllowedOrigins: allowedOrigins,
+		OutboxPollInterval:      outboxPollInterval,
+		OutboxBatchSize:         outboxBatchSize,
+		OutboxLeaseDuration:     outboxLeaseDuration,
+		OutboxRetryBaseDelay:    outboxRetryBaseDelay,
+		OutboxRetryMaxDelay:     outboxRetryMaxDelay,
 	}, nil
+}
+
+func durationSetting(name string, defaultValue time.Duration) (time.Duration, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return defaultValue, nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid duration", name)
+	}
+	return duration, nil
+}
+
+func integerSetting(name string, defaultValue int) (int, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return defaultValue, nil
+	}
+	integer, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid integer", name)
+	}
+	return integer, nil
 }
 
 func parseWebSocketOrigins(value string) ([]string, error) {

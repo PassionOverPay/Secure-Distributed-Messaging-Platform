@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/url"
 	"testing"
+	"time"
 )
 
 func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
@@ -17,6 +18,11 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	t.Setenv("API_PORT", "8181")
 	t.Setenv("REDIS_CHECK_KEY", "test:check")
 	t.Setenv("WS_ALLOWED_ORIGINS", "http://localhost:3000,https://app.example.test")
+	t.Setenv("OUTBOX_POLL_INTERVAL", "250ms")
+	t.Setenv("OUTBOX_BATCH_SIZE", "12")
+	t.Setenv("OUTBOX_LEASE_DURATION", "45s")
+	t.Setenv("OUTBOX_RETRY_BASE_DELAY", "2s")
+	t.Setenv("OUTBOX_RETRY_MAX_DELAY", "1m")
 
 	settings, err := Load()
 	if err != nil {
@@ -52,6 +58,11 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	if len(settings.WebSocketAllowedOrigins) != 2 || settings.WebSocketAllowedOrigins[0] != "http://localhost:3000" {
 		t.Fatalf("unexpected WebSocket origins: %v", settings.WebSocketAllowedOrigins)
 	}
+	if settings.OutboxPollInterval != 250*time.Millisecond || settings.OutboxBatchSize != 12 ||
+		settings.OutboxLeaseDuration != 45*time.Second ||
+		settings.OutboxRetryBaseDelay != 2*time.Second || settings.OutboxRetryMaxDelay != time.Minute {
+		t.Fatalf("unexpected outbox settings: %+v", settings)
+	}
 }
 
 func TestLoadRejectsWildcardWebSocketOrigin(t *testing.T) {
@@ -60,6 +71,7 @@ func TestLoadRejectsWildcardWebSocketOrigin(t *testing.T) {
 	t.Setenv("RABBITMQ_URL", "amqp://user:password@localhost:5672/")
 	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
 	t.Setenv("WS_ALLOWED_ORIGINS", "*")
+	setDefaultOutboxEnvironment(t)
 
 	_, err := Load()
 	if err == nil || err.Error() != "WS_ALLOWED_ORIGINS must contain explicit HTTP or HTTPS origins without paths or wildcards" {
@@ -70,6 +82,7 @@ func TestLoadRejectsWildcardWebSocketOrigin(t *testing.T) {
 func TestLoadRequiresPooledDatabaseURL(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	t.Setenv("DATABASE_URL_UNPOOLED", "postgres://migration-user:migration-password@localhost:5432/testdb")
+	setDefaultOutboxEnvironment(t)
 
 	_, err := Load()
 	if err == nil || err.Error() != "DATABASE_URL is required" {
@@ -80,6 +93,7 @@ func TestLoadRequiresPooledDatabaseURL(t *testing.T) {
 func TestLoadRejectsInvalidOTPHMACSecret(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
 	t.Setenv("OTP_HMAC_SECRET", "not-base64")
+	setDefaultOutboxEnvironment(t)
 
 	_, err := Load()
 	if err == nil || err.Error() != "OTP_HMAC_SECRET must be base64-encoded and contain at least 32 bytes" {
@@ -90,9 +104,32 @@ func TestLoadRejectsInvalidOTPHMACSecret(t *testing.T) {
 func TestLoadRejectsShortOTPHMACSecret(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
 	t.Setenv("OTP_HMAC_SECRET", base64.StdEncoding.EncodeToString([]byte("short")))
+	setDefaultOutboxEnvironment(t)
 
 	_, err := Load()
 	if err == nil || err.Error() != "OTP_HMAC_SECRET must be base64-encoded and contain at least 32 bytes" {
 		t.Fatal("Load() did not reject a short OTP HMAC secret")
 	}
+}
+
+func TestLoadRejectsInvalidOutboxSettings(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
+	t.Setenv("OTP_HMAC_SECRET", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("RABBITMQ_URL", "amqp://user:password@localhost:5672/")
+	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
+	t.Setenv("WS_ALLOWED_ORIGINS", "http://localhost:3000")
+	t.Setenv("OUTBOX_BATCH_SIZE", "0")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() accepted a zero outbox batch size")
+	}
+}
+
+func setDefaultOutboxEnvironment(t *testing.T) {
+	t.Helper()
+	t.Setenv("OUTBOX_POLL_INTERVAL", "")
+	t.Setenv("OUTBOX_BATCH_SIZE", "")
+	t.Setenv("OUTBOX_LEASE_DURATION", "")
+	t.Setenv("OUTBOX_RETRY_BASE_DELAY", "")
+	t.Setenv("OUTBOX_RETRY_MAX_DELAY", "")
 }
