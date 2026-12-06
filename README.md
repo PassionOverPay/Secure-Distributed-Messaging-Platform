@@ -4,7 +4,7 @@
 
 Secure Distributed Messaging Platform is a planned real-time messaging application inspired by Signal and WhatsApp. It is intended to explore end-to-end encryption, reliable distributed message processing, concurrent Go services, and careful relational database engineering.
 
-**Current status: Neon connectivity foundation.** The repository now includes a minimal Go API process with liveness and PostgreSQL readiness endpoints. Messaging, authentication, database schema/migrations, cryptographic functions, frontend components, and worker processing are not implemented.
+**Current status: infrastructure integration prototype.** The Go API can publish development events to RabbitMQ, and a separate worker retrieves a configured value from Redis before acknowledging each valid event. User authentication, product messaging, database schema/migrations, cryptographic functions, and frontend components are not implemented.
 
 ## Objectives
 
@@ -18,7 +18,7 @@ Secure Distributed Messaging Platform is a planned real-time messaging applicati
 
 The backend is organized as a domain-oriented modular monolith. The API process will expose REST operations and WebSocket connections; a separate worker process will handle asynchronous jobs. Both will use shared domain boundaries and infrastructure adapters. The React/TypeScript frontend will communicate with the API over HTTPS and real-time connections over secure WebSockets.
 
-Neon PostgreSQL is configured for durable relational data, with `pgx`/`pgxpool` using the pooled `DATABASE_URL` for application traffic. RabbitMQ is planned for durable asynchronous work distribution. Redis is planned for ephemeral presence, caching, and cross-instance event propagation; neither has been provisioned or integrated.
+Neon PostgreSQL is configured for future durable relational data. This prototype does not connect to PostgreSQL. RabbitMQ provides the durable development event queue; Redis is used by the worker for a temporary key lookup.
 
 ## Planned technology stack
 
@@ -30,8 +30,8 @@ Neon PostgreSQL is configured for durable relational data, with `pgx`/`pgxpool` 
 | Database | Neon PostgreSQL | Durable relational persistence |
 | Database access | `pgx` / `pgxpool`, SQL | PostgreSQL driver and connection pooling; no ORM planned |
 | Migrations | `golang-migrate` | Versioned schema changes when implementation begins |
-| Asynchronous processing | RabbitMQ | Durable task distribution and message-delivery work |
-| Ephemeral distributed state | Redis | Presence, caching, and cross-instance event propagation |
+| Asynchronous processing | RabbitMQ | Durable development event queue |
+| Temporary data | Redis | Worker key lookup in the integration prototype |
 | Cryptography | Reviewed Signal-compatible implementation | Client-side key agreement, session establishment, and message encryption |
 | Local infrastructure | Docker (later) | Repeatable development and deployment services |
 
@@ -40,8 +40,8 @@ Neon PostgreSQL is configured for durable relational data, with `pgx`/`pgxpool` 
 ```text
 backend/
   cmd/
-    api/                 # Planned HTTP and WebSocket entry point
-    worker/              # Planned asynchronous worker entry point
+    api/                 # HTTP API and development event publisher
+    worker/              # Asynchronous development event consumer
   auth/                  # Authentication and authorization domain
   users/                 # User lifecycle and profile domain
   devices/               # Device registration and device identity domain
@@ -52,8 +52,9 @@ backend/
   infrastructure/
     config/               # Configuration loading and validation
     postgres/              # PostgreSQL / pgx adapters
-    rabbitmq/              # RabbitMQ adapters
-    redis/                 # Redis adapters
+    rabbitmq/              # Durable event publisher and consumer
+    redis/                 # Redis client adapter
+    config/                # Environment configuration
   migrations/              # Future SQL migration files
   go.mod
 frontend/
@@ -89,7 +90,7 @@ tests/
 
 ## Development
 
-The API reads `DATABASE_URL` from the process environment. For local development it loads the ignored `.env.local` (or `.env`) file without overriding variables already set in the environment. The Neon CLI creates `.env.local`; do not commit it.
+The API and worker load the ignored `.env.local` (or `.env`) file without overriding variables already set in the environment. The Neon CLI creates `.env.local`; do not commit it. The local RabbitMQ and Redis Compose setup is documented in [the integration prototype guide](docs/development/infrastructure-prototype.md).
 
 Requirements: Go 1.25 or newer and Node.js/npm.
 
@@ -98,6 +99,6 @@ npm run build
 npm start
 ```
 
-The current API binds to `127.0.0.1` on `API_PORT` (default `8080`). `GET /health/live` checks process liveness; `GET /health/ready` pings Neon PostgreSQL. These are infrastructure checks only, not product endpoints. No schema or migrations are applied. Neon PostgreSQL is configured; Docker Compose and local PostgreSQL are intentionally not part of this setup.
+The API binds to `127.0.0.1` on `API_PORT` (default `8080`). `GET /health/live` checks process liveness and `GET /health/ready` checks the RabbitMQ connection. `POST /dev/events` publishes a small JSON event to the durable `dev.events` queue. Start the separate worker with `go run ./cmd/worker` from `backend`. No PostgreSQL connection or schema/migrations are used by this prototype.
 
 See [the development roadmap](docs/development/development-roadmap.md) for the planned implementation sequence and the architecture documents for detailed design intent.
