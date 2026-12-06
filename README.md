@@ -4,7 +4,7 @@
 
 Secure Distributed Messaging Platform is a planned real-time messaging application inspired by Signal and WhatsApp. It is intended to explore end-to-end encryption, reliable distributed message processing, concurrent Go services, and careful relational database engineering.
 
-**Current status: architectural scaffolding phase.** This repository currently defines project boundaries, planned technologies, and design direction. It does not contain application logic, API endpoints, database migrations, cryptographic functions, frontend components, or worker processes.
+**Current status: Neon connectivity foundation.** The repository now includes a minimal Go API process with liveness and PostgreSQL readiness endpoints. Messaging, authentication, database schema/migrations, cryptographic functions, frontend components, and worker processing are not implemented.
 
 ## Objectives
 
@@ -18,7 +18,7 @@ Secure Distributed Messaging Platform is a planned real-time messaging applicati
 
 The backend is organized as a domain-oriented modular monolith. The API process will expose REST operations and WebSocket connections; a separate worker process will handle asynchronous jobs. Both will use shared domain boundaries and infrastructure adapters. The React/TypeScript frontend will communicate with the API over HTTPS and real-time connections over secure WebSockets.
 
-Neon PostgreSQL is planned for durable relational data, with `pgx`/`pgxpool` and SQL-first development. RabbitMQ is planned for durable asynchronous work distribution. Redis is planned for ephemeral presence, caching, and cross-instance event propagation. These are intended roles, not implemented integrations.
+Neon PostgreSQL is configured for durable relational data, with `pgx`/`pgxpool` using the pooled `DATABASE_URL` for application traffic. RabbitMQ is planned for durable asynchronous work distribution. Redis is planned for ephemeral presence, caching, and cross-instance event propagation; neither has been provisioned or integrated.
 
 ## Planned technology stack
 
@@ -89,6 +89,15 @@ tests/
 
 ## Development
 
-This repository is documentation and directory scaffolding only. No application services or local PostgreSQL container are configured. Neon PostgreSQL is the planned database. Docker Compose may be added later for RabbitMQ, Redis, and local application services, but is intentionally not part of this initial foundation.
+The API reads `DATABASE_URL` from the process environment. For local development it loads the ignored `.env.local` (or `.env`) file without overriding variables already set in the environment. The Neon CLI creates `.env.local`; do not commit it.
+
+Requirements: Go 1.25 or newer and Node.js/npm.
+
+```sh
+npm run build
+npm start
+```
+
+The current API binds to `127.0.0.1` on `API_PORT` (default `8080`). `GET /health/live` checks process liveness; `GET /health/ready` pings Neon PostgreSQL. These are infrastructure checks only, not product endpoints. No schema or migrations are applied. Neon PostgreSQL is configured; Docker Compose and local PostgreSQL are intentionally not part of this setup.
 
 See [the development roadmap](docs/development/development-roadmap.md) for the planned implementation sequence and the architecture documents for detailed design intent.
