@@ -17,6 +17,15 @@ end
 return 0
 `)
 
+var takeValueScript = redis.NewScript(`
+local value = redis.call("GET", KEYS[1])
+if value then
+    redis.call("DEL", KEYS[1])
+    return value
+end
+return nil
+`)
+
 var incrementWithTTLScript = redis.NewScript(`
 local count = redis.call("INCR", KEYS[1])
 if count == 1 then
@@ -72,6 +81,17 @@ func (c *Client) GetValue(ctx context.Context, key string) (string, bool, error)
 	}
 	if err != nil {
 		return "", false, errors.New("read Redis key")
+	}
+	return value, true, nil
+}
+
+func (c *Client) TakeValue(ctx context.Context, key string) (string, bool, error) {
+	value, err := takeValueScript.Run(ctx, c.client, []string{key}).Text()
+	if errors.Is(err, redis.Nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, errors.New("consume Redis key")
 	}
 	return value, true, nil
 }

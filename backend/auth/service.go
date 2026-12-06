@@ -38,6 +38,7 @@ var (
 type ChallengeStore interface {
 	SetWithTTL(context.Context, string, string, time.Duration) error
 	GetValue(context.Context, string) (string, bool, error)
+	TakeValue(context.Context, string) (string, bool, error)
 	CompareAndDelete(context.Context, string, string) (bool, error)
 	IncrementWithTTL(context.Context, string, time.Duration) (int64, error)
 }

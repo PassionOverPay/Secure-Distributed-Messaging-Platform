@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -106,6 +107,45 @@ func TestCompareAndDeleteConsumesChallengeOnlyOnceConcurrently(t *testing.T) {
 	}
 }
 
+func TestTakeValueConsumesTicketOnlyOnceConcurrently(t *testing.T) {
+	client, _ := newTestClient(t)
+	ctx := context.Background()
+	const workers = 32
+
+	if err := client.SetWithTTL(ctx, "ticket", "identity", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var consumed atomic.Int32
+	var wait sync.WaitGroup
+	errorsFound := make(chan error, workers)
+	for range workers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			value, found, err := client.TakeValue(ctx, "ticket")
+			if err != nil {
+				errorsFound <- err
+				return
+			}
+			if found {
+				if value != "identity" {
+					errorsFound <- errors.New("unexpected ticket value")
+					return
+				}
+				consumed.Add(1)
+			}
+		}()
+	}
+	wait.Wait()
+	close(errorsFound)
+	for err := range errorsFound {
+		t.Fatal(err)
+	}
+	if got := consumed.Load(); got != 1 {
+		t.Fatalf("successful ticket consumes = %d, want 1", got)
+	}
+}
+
 func TestIncrementWithTTLIsAtomic(t *testing.T) {
 	client, _ := newTestClient(t)
 	ctx := context.Background()
@@ -157,6 +197,9 @@ func TestRedisOperationErrorsAreSanitized(t *testing.T) {
 	}
 	if _, err := client.CompareAndDelete(context.Background(), "key", "value"); err == nil {
 		t.Fatal("CompareAndDelete() error = nil, want Redis connection error")
+	}
+	if _, _, err := client.TakeValue(context.Background(), "key"); err == nil {
+		t.Fatal("TakeValue() error = nil, want Redis connection error")
 	}
 	if _, err := client.IncrementWithTTL(context.Background(), "key", time.Minute); err == nil {
 		t.Fatal("IncrementWithTTL() error = nil, want Redis connection error")

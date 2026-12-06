@@ -15,7 +15,8 @@ import (
 )
 
 type HTTPHandler struct {
-	service *Service
+	service     *Service
+	connections SessionConnectionManager
 }
 
 type requestOTPRequest struct {
@@ -66,6 +67,11 @@ type tokenPairResponse struct {
 	ExpiresAt        time.Time `json:"expires_at"`
 }
 
+type webSocketTicketResponse struct {
+	Ticket    string    `json:"ticket"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 func NewHTTPHandler(service *Service) *HTTPHandler {
 	return &HTTPHandler{service: service}
 }
@@ -75,8 +81,18 @@ func (h *HTTPHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/auth/otp/verify", h.verifyOTP)
 	mux.HandleFunc("/auth/devices/enroll", h.enrollDevice)
 	mux.HandleFunc("/auth/refresh", h.refresh)
+	mux.Handle("/auth/ws-ticket", h.service.AuthenticationMiddleware(http.HandlerFunc(h.createWebSocketTicket)))
 	mux.Handle("/auth/logout", h.service.AuthenticationMiddleware(http.HandlerFunc(h.logout)))
 	mux.Handle("/auth/logout-all", h.service.AuthenticationMiddleware(http.HandlerFunc(h.logoutAll)))
+}
+
+type SessionConnectionManager interface {
+	DisconnectSession(string)
+	DisconnectUser(string)
+}
+
+func (h *HTTPHandler) SetSessionConnectionManager(manager SessionConnectionManager) {
+	h.connections = manager
 }
 
 func (h *HTTPHandler) requestOTP(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +219,28 @@ func (h *HTTPHandler) refresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *HTTPHandler) createWebSocketTicket(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+
+	ticket, expiresAt, err := h.service.IssueWebSocketTicket(r.Context(), principal)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	writeJSON(w, http.StatusCreated, webSocketTicketResponse{Ticket: ticket, ExpiresAt: expiresAt})
+}
+
 func (h *HTTPHandler) logout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -217,6 +255,9 @@ func (h *HTTPHandler) logout(w http.ResponseWriter, r *http.Request) {
 	if err := h.service.Logout(r.Context(), principal); err != nil {
 		writeAuthError(w, err)
 		return
+	}
+	if h.connections != nil {
+		h.connections.DisconnectSession(principal.SessionID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -235,6 +276,9 @@ func (h *HTTPHandler) logoutAll(w http.ResponseWriter, r *http.Request) {
 	if err := h.service.LogoutAll(r.Context(), principal.UserID); err != nil {
 		writeAuthError(w, err)
 		return
+	}
+	if h.connections != nil {
+		h.connections.DisconnectUser(principal.UserID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -275,6 +319,8 @@ func requestClientIP(r *http.Request) (string, bool) {
 
 func writeAuthError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrUnavailable):
+		http.Error(w, "authentication temporarily unavailable", http.StatusServiceUnavailable)
 	case errors.Is(err, ErrInvalidEmail):
 		http.Error(w, "invalid email address", http.StatusBadRequest)
 	case errors.Is(err, ErrInvalidOTP):
@@ -285,6 +331,7 @@ func writeAuthError(w http.ResponseWriter, err error) {
 		http.Error(w, "authentication unavailable", http.StatusForbidden)
 	case errors.Is(err, ErrInvalidAccessToken),
 		errors.Is(err, ErrInvalidRefreshToken),
+		errors.Is(err, ErrInvalidWebSocketTicket),
 		errors.Is(err, ErrRefreshTokenReuse):
 		http.Error(w, "invalid or expired authentication token", http.StatusUnauthorized)
 	case errors.Is(err, ErrInvalidEnrollmentToken):

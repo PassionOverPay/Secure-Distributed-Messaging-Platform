@@ -7,17 +7,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	APIPort       string
-	RabbitMQURL   string
-	RedisURL      string
-	RedisCheckKey string
-	DatabaseURL   string
-	OTPHMACSecret []byte
+	APIPort                 string
+	RabbitMQURL             string
+	RedisURL                string
+	RedisCheckKey           string
+	DatabaseURL             string
+	OTPHMACSecret           []byte
+	WebSocketAllowedOrigins []string
 }
 
 func Load() (Config, error) {
@@ -79,14 +81,42 @@ func Load() (Config, error) {
 		checkKey = "prototype:redis-check"
 	}
 
+	allowedOrigins, err := parseWebSocketOrigins(os.Getenv("WS_ALLOWED_ORIGINS"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
-		APIPort:       apiPort,
-		RabbitMQURL:   rabbitMQURL,
-		RedisURL:      redisURL,
-		RedisCheckKey: checkKey,
-		DatabaseURL:   databaseURL,
-		OTPHMACSecret: otpHMACSecret,
+		APIPort:                 apiPort,
+		RabbitMQURL:             rabbitMQURL,
+		RedisURL:                redisURL,
+		RedisCheckKey:           checkKey,
+		DatabaseURL:             databaseURL,
+		OTPHMACSecret:           otpHMACSecret,
+		WebSocketAllowedOrigins: allowedOrigins,
 	}, nil
+}
+
+func parseWebSocketOrigins(value string) ([]string, error) {
+	var origins []string
+	for _, entry := range strings.Split(value, ",") {
+		origin := strings.TrimSpace(entry)
+		if origin == "" {
+			continue
+		}
+		parsed, err := url.Parse(origin)
+		if strings.Contains(origin, "*") || err != nil || parsed.Host == "" ||
+			(parsed.Scheme != "http" && parsed.Scheme != "https") ||
+			parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" ||
+			parsed.Fragment != "" || origin != parsed.Scheme+"://"+parsed.Host {
+			return nil, errors.New("WS_ALLOWED_ORIGINS must contain explicit HTTP or HTTPS origins without paths or wildcards")
+		}
+		origins = append(origins, origin)
+	}
+	if len(origins) == 0 {
+		return nil, errors.New("WS_ALLOWED_ORIGINS must contain at least one explicit origin")
+	}
+	return origins, nil
 }
 
 func loadLocalEnvironment() error {

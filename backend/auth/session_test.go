@@ -34,15 +34,16 @@ type fakeRefreshRecord struct {
 }
 
 type fakeSessionRepository struct {
-	mu              sync.Mutex
-	sessions        map[string]*fakeSessionRecord
-	accessTokens    map[string]string
-	refreshTokens   map[string]*fakeRefreshRecord
-	createErr       error
-	authenticateErr error
-	rotateErr       error
-	revokeErr       error
-	nextID          int
+	mu               sync.Mutex
+	sessions         map[string]*fakeSessionRecord
+	accessTokens     map[string]string
+	refreshTokens    map[string]*fakeRefreshRecord
+	createErr        error
+	authenticateErr  error
+	sessionActiveErr error
+	rotateErr        error
+	revokeErr        error
+	nextID           int
 }
 
 func newFakeSessionRepository() *fakeSessionRepository {
@@ -115,6 +116,31 @@ func (r *fakeSessionRepository) AuthenticateAccessToken(
 		DeviceID:  record.session.DeviceID,
 		SessionID: record.session.ID,
 	}, true, nil
+}
+
+func (r *fakeSessionRepository) IsSessionActive(
+	_ context.Context,
+	principal Principal,
+	now time.Time,
+) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessionActiveErr != nil {
+		return false, r.sessionActiveErr
+	}
+	record := r.sessions[principal.SessionID]
+	if record == nil || record.session.UserID != principal.UserID ||
+		record.session.DeviceID != principal.DeviceID || record.revoked ||
+		record.deviceRevoked || !record.session.ExpiresAt.After(now) {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (r *fakeSessionRepository) setSessionActiveError(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sessionActiveErr = err
 }
 
 func (r *fakeSessionRepository) RotateRefreshToken(

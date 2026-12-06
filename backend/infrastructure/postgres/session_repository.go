@@ -115,6 +115,29 @@ func (r *SessionRepository) AuthenticateAccessToken(
 	return principal, true, nil
 }
 
+func (r *SessionRepository) IsSessionActive(
+	ctx context.Context,
+	principal auth.Principal,
+	now time.Time,
+) (bool, error) {
+	var active bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM sessions s
+			JOIN devices d ON d.id = s.device_id AND d.user_id = s.user_id
+			JOIN users u ON u.id = s.user_id
+			WHERE s.id = $1 AND s.user_id = $2 AND s.device_id = $3
+			  AND s.revoked_at IS NULL AND s.expires_at > $4
+			  AND d.revoked_at IS NULL AND u.disabled_at IS NULL
+		)
+	`, principal.SessionID, principal.UserID, principal.DeviceID, now).Scan(&active)
+	if err != nil {
+		return false, errors.New("check active session")
+	}
+	return active, nil
+}
+
 func (r *SessionRepository) RotateRefreshToken(
 	ctx context.Context,
 	params auth.RotateRefreshTokenParams,

@@ -16,6 +16,7 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	t.Setenv("REDIS_PASSWORD", "redis/p@ss")
 	t.Setenv("API_PORT", "8181")
 	t.Setenv("REDIS_CHECK_KEY", "test:check")
+	t.Setenv("WS_ALLOWED_ORIGINS", "http://localhost:3000,https://app.example.test")
 
 	settings, err := Load()
 	if err != nil {
@@ -47,6 +48,22 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	}
 	if len(settings.OTPHMACSecret) != 32 {
 		t.Fatal("OTP HMAC secret was not decoded")
+	}
+	if len(settings.WebSocketAllowedOrigins) != 2 || settings.WebSocketAllowedOrigins[0] != "http://localhost:3000" {
+		t.Fatalf("unexpected WebSocket origins: %v", settings.WebSocketAllowedOrigins)
+	}
+}
+
+func TestLoadRejectsWildcardWebSocketOrigin(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
+	t.Setenv("OTP_HMAC_SECRET", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("RABBITMQ_URL", "amqp://user:password@localhost:5672/")
+	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
+	t.Setenv("WS_ALLOWED_ORIGINS", "*")
+
+	_, err := Load()
+	if err == nil || err.Error() != "WS_ALLOWED_ORIGINS must contain explicit HTTP or HTTPS origins without paths or wildcards" {
+		t.Fatalf("Load() error = %v, want wildcard origin rejection", err)
 	}
 }
 

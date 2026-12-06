@@ -67,6 +67,7 @@ type RotateRefreshTokenParams struct {
 type SessionRepository interface {
 	CreateSession(context.Context, CreateSessionParams) (Session, error)
 	AuthenticateAccessToken(context.Context, []byte, time.Time) (Principal, bool, error)
+	IsSessionActive(context.Context, Principal, time.Time) (bool, error)
 	RotateRefreshToken(context.Context, RotateRefreshTokenParams) (Session, error)
 	RevokeSession(context.Context, string, string, time.Time) error
 	RevokeAllSessions(context.Context, string, time.Time) error

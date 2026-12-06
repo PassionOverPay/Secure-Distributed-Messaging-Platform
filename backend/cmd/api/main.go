@@ -18,6 +18,7 @@ import (
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/postgres"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/rabbitmq"
 	redisstore "github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/redis"
+	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/realtime"
 )
 
 func main() {
@@ -88,6 +89,26 @@ func run() error {
 		return err
 	}
 
+	connectionManager, err := realtime.NewManager(realtime.DefaultManagerConfig())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := connectionManager.Shutdown(shutdownContext); err != nil {
+			log.Printf("shut down WebSocket connections: %v", err)
+		}
+	}()
+	webSocketHandler, err := realtime.NewWebSocketHandler(
+		authService,
+		connectionManager,
+		settings.WebSocketAllowedOrigins,
+	)
+	if err != nil {
+		return err
+	}
+
 	publisher, err := rabbitmq.NewPublisher(settings.RabbitMQURL)
 	if err != nil {
 		return err
@@ -102,7 +123,10 @@ func run() error {
 	mux.HandleFunc("/health/live", liveHandler)
 	mux.HandleFunc("/health/ready", readyHandler(publisher, databasePool, redisClient))
 	mux.HandleFunc("/dev/events", devEventsHandler(publisher))
-	auth.NewHTTPHandler(authService).RegisterRoutes(mux)
+	authHandler := auth.NewHTTPHandler(authService)
+	authHandler.SetSessionConnectionManager(connectionManager)
+	authHandler.RegisterRoutes(mux)
+	mux.Handle("/ws", webSocketHandler)
 
 	address := net.JoinHostPort("127.0.0.1", settings.APIPort)
 	server := &http.Server{
@@ -131,6 +155,9 @@ func run() error {
 	case <-shutdownContext.Done():
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if err := connectionManager.Shutdown(ctx); err != nil {
+			return fmt.Errorf("shut down WebSocket connections: %w", err)
+		}
 		if err := server.Shutdown(ctx); err != nil {
 			return fmt.Errorf("shut down API: %w", err)
 		}
