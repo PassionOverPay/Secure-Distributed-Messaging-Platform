@@ -1,0 +1,24 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Go build output
+/backend/bin/
+*.exe
+*.test
+*.out
+
+# Frontend dependencies and build output
+/frontend/node_modules/
+/frontend/dist/
+
+# Logs and coverage
+*.log
+/coverage/
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
