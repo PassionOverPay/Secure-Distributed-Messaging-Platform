@@ -1,12 +1,14 @@
 package config
 
 import (
+	"encoding/base64"
 	"net/url"
 	"testing"
 )
 
 func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
+	t.Setenv("OTP_HMAC_SECRET", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	t.Setenv("RABBITMQ_URL", "")
 	t.Setenv("RABBITMQ_USER", "local-user")
 	t.Setenv("RABBITMQ_PASSWORD", "p@ss:/word")
@@ -42,5 +44,38 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	}
 	if settings.DatabaseURL != "postgres://test:test@localhost:5432/testdb" {
 		t.Fatalf("unexpected database URL: %q", settings.DatabaseURL)
+	}
+	if len(settings.OTPHMACSecret) != 32 {
+		t.Fatal("OTP HMAC secret was not decoded")
+	}
+}
+
+func TestLoadRequiresPooledDatabaseURL(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DATABASE_URL_UNPOOLED", "postgres://migration-user:migration-password@localhost:5432/testdb")
+
+	_, err := Load()
+	if err == nil || err.Error() != "DATABASE_URL is required" {
+		t.Fatalf("Load() error = %v, want DATABASE_URL is required", err)
+	}
+}
+
+func TestLoadRejectsInvalidOTPHMACSecret(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
+	t.Setenv("OTP_HMAC_SECRET", "not-base64")
+
+	_, err := Load()
+	if err == nil || err.Error() != "OTP_HMAC_SECRET must be base64-encoded and contain at least 32 bytes" {
+		t.Fatal("Load() did not reject an invalid OTP HMAC secret")
+	}
+}
+
+func TestLoadRejectsShortOTPHMACSecret(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
+	t.Setenv("OTP_HMAC_SECRET", base64.StdEncoding.EncodeToString([]byte("short")))
+
+	_, err := Load()
+	if err == nil || err.Error() != "OTP_HMAC_SECRET must be base64-encoded and contain at least 32 bytes" {
+		t.Fatal("Load() did not reject a short OTP HMAC secret")
 	}
 }

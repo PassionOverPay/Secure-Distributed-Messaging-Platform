@@ -11,6 +11,22 @@ import (
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/rabbitmq"
 )
 
+type fakeReadinessPublisher bool
+
+func (p fakeReadinessPublisher) Ready() bool {
+	return bool(p)
+}
+
+type fakeDatabasePinger struct {
+	err   error
+	calls int
+}
+
+func (p *fakeDatabasePinger) Ping(context.Context) error {
+	p.calls++
+	return p.err
+}
+
 type fakeEventPublisher struct {
 	event rabbitmq.Event
 	err   error
@@ -81,5 +97,56 @@ func TestDevEventsHandlerReportsBrokerFailure(t *testing.T) {
 
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+}
+
+func TestReadyHandlerChecksPostgreSQLRedisAndRabbitMQ(t *testing.T) {
+	database := &fakeDatabasePinger{}
+	redis := &fakeDatabasePinger{}
+	request := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
+	response := httptest.NewRecorder()
+
+	readyHandler(fakeReadinessPublisher(true), database, redis).ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if database.calls != 1 {
+		t.Fatalf("PostgreSQL ping calls = %d, want 1", database.calls)
+	}
+	if redis.calls != 1 {
+		t.Fatalf("Redis ping calls = %d, want 1", redis.calls)
+	}
+}
+
+func TestReadyHandlerDoesNotExposePostgreSQLError(t *testing.T) {
+	database := &fakeDatabasePinger{err: errors.New("connection failed: postgres://user:secret@db.example")}
+	redis := &fakeDatabasePinger{}
+	request := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
+	response := httptest.NewRecorder()
+
+	readyHandler(fakeReadinessPublisher(true), database, redis).ServeHTTP(response, request)
+
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+	if strings.Contains(response.Body.String(), "secret") {
+		t.Fatal("health response exposed database credentials")
+	}
+}
+
+func TestReadyHandlerRequiresRedis(t *testing.T) {
+	database := &fakeDatabasePinger{}
+	redis := &fakeDatabasePinger{err: errors.New("redis credentials")}
+	request := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
+	response := httptest.NewRecorder()
+
+	readyHandler(fakeReadinessPublisher(true), database, redis).ServeHTTP(response, request)
+
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+	if strings.Contains(response.Body.String(), "credentials") {
+		t.Fatal("health response exposed Redis error details")
 	}
 }

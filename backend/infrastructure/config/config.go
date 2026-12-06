@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,6 +17,7 @@ type Config struct {
 	RedisURL      string
 	RedisCheckKey string
 	DatabaseURL   string
+	OTPHMACSecret []byte
 }
 
 func Load() (Config, error) {
@@ -26,6 +28,16 @@ func Load() (Config, error) {
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
+	}
+
+	var otpHMACSecret []byte
+	encodedOTPSecret := os.Getenv("OTP_HMAC_SECRET")
+	if encodedOTPSecret != "" {
+		decodedSecret, err := base64.StdEncoding.DecodeString(encodedOTPSecret)
+		if err != nil || len(decodedSecret) < 32 {
+			return Config{}, errors.New("OTP_HMAC_SECRET must be base64-encoded and contain at least 32 bytes")
+		}
+		otpHMACSecret = decodedSecret
 	}
 
 	rabbitMQURL := os.Getenv("RABBITMQ_URL")
@@ -73,6 +85,7 @@ func Load() (Config, error) {
 		RedisURL:      redisURL,
 		RedisCheckKey: checkKey,
 		DatabaseURL:   databaseURL,
+		OTPHMACSecret: otpHMACSecret,
 	}, nil
 }
 

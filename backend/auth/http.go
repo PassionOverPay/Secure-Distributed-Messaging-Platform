@@ -1,0 +1,154 @@
+package auth
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"mime"
+	"net"
+	"net/http"
+)
+
+type HTTPHandler struct {
+	service *Service
+}
+
+type requestOTPRequest struct {
+	Email string `json:"email"`
+}
+
+type verifyOTPRequest struct {
+	Email string `json:"email"`
+	Code  string `json:"code"`
+}
+
+type verifyOTPResponse struct {
+	EmailVerified bool `json:"email_verified"`
+	User          struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+	} `json:"user"`
+}
+
+func NewHTTPHandler(service *Service) *HTTPHandler {
+	return &HTTPHandler{service: service}
+}
+
+func (h *HTTPHandler) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/auth/otp/request", h.requestOTP)
+	mux.HandleFunc("/auth/otp/verify", h.verifyOTP)
+}
+
+func (h *HTTPHandler) requestOTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request requestOTPRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	clientIP, ok := requestClientIP(r)
+	if !ok {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.service.RequestOTP(r.Context(), request.Email, clientIP); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, struct {
+		Status string `json:"status"`
+	}{Status: "accepted"})
+}
+
+func (h *HTTPHandler) verifyOTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request verifyOTPRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	clientIP, ok := requestClientIP(r)
+	if !ok {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	user, err := h.service.VerifyOTP(r.Context(), request.Email, request.Code, clientIP)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+
+	response := verifyOTPResponse{EmailVerified: true}
+	response.User.ID = user.ID
+	response.User.Email = user.Email
+	writeJSON(w, http.StatusOK, response)
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		return false
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		http.Error(w, "invalid JSON request", http.StatusBadRequest)
+		return false
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		http.Error(w, "request must contain one JSON object", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func requestClientIP(r *http.Request) (string, bool) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return "", false
+	}
+	return ip.String(), true
+}
+
+func writeAuthError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrInvalidEmail):
+		http.Error(w, "invalid email address", http.StatusBadRequest)
+	case errors.Is(err, ErrInvalidOTP):
+		http.Error(w, "invalid or expired code", http.StatusUnauthorized)
+	case errors.Is(err, ErrRateLimited):
+		http.Error(w, "too many authentication attempts", http.StatusTooManyRequests)
+	case errors.Is(err, ErrAccountDisabled):
+		http.Error(w, "authentication unavailable", http.StatusForbidden)
+	default:
+		http.Error(w, "authentication temporarily unavailable", http.StatusServiceUnavailable)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		log.Printf("write authentication response")
+	}
+}

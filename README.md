@@ -101,4 +101,6 @@ npm start
 
 The API binds to `127.0.0.1` on `API_PORT` (default `8080`). `GET /health/live` checks process liveness and `GET /health/ready` checks the RabbitMQ connection. `POST /dev/events` publishes a small JSON event to the durable `dev.events` queue. Start the separate worker with `go run ./cmd/worker` from `backend`. No PostgreSQL connection or schema/migrations are used by this prototype.
 
+The API requires SMTP configuration to send email verification codes. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM`; the SMTP server must support STARTTLS.
+
 See [the development roadmap](docs/development/development-roadmap.md) for the planned implementation sequence and the architecture documents for detailed design intent.
