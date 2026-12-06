@@ -1,14 +1,17 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/devices"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/redis"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/users"
 	"github.com/alicebob/miniredis/v2"
@@ -55,6 +58,60 @@ type fakeUserRepository struct {
 	users   map[string]users.User
 	created int
 	err     error
+}
+
+type fakeDeviceRepository struct {
+	mu         sync.Mutex
+	registered map[string]devices.Device
+	calls      int
+	err        error
+}
+
+func newFakeDeviceRepository() *fakeDeviceRepository {
+	return &fakeDeviceRepository{registered: make(map[string]devices.Device)}
+}
+
+func (r *fakeDeviceRepository) Register(
+	_ context.Context,
+	userID string,
+	registration devices.Registration,
+) (devices.Device, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	if r.err != nil {
+		return devices.Device{}, r.err
+	}
+
+	key := fmt.Sprintf("%s:%d", userID, registration.RegistrationID)
+	if existing, ok := r.registered[key]; ok {
+		if existing.Name != registration.Name ||
+			!bytes.Equal(existing.IdentityKeyPublic, registration.IdentityKeyPublic) {
+			return devices.Device{}, devices.ErrRegistrationConflict
+		}
+		return existing, nil
+	}
+	device := devices.Device{
+		ID:                fmt.Sprintf("test-device-%d", registration.RegistrationID),
+		UserID:            userID,
+		Name:              registration.Name,
+		IdentityKeyPublic: append([]byte(nil), registration.IdentityKeyPublic...),
+		RegistrationID:    registration.RegistrationID,
+	}
+	r.registered[key] = device
+	return device, nil
+}
+
+func (r *fakeDeviceRepository) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func (r *fakeDeviceRepository) deviceCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.registered)
 }
 
 func newFakeUserRepository() *fakeUserRepository {
@@ -104,6 +161,43 @@ func newServiceFixture(t *testing.T, sender EmailSender, repository users.Reposi
 		t.Fatal(err)
 	}
 	return service, store, server
+}
+
+func newDeviceEnrollmentFixture(
+	t *testing.T,
+) (*Service, *mockEmailSender, *fakeDeviceRepository, *miniredis.Miniredis) {
+	t.Helper()
+	sender := &mockEmailSender{}
+	service, _, server := newServiceFixture(t, sender, newFakeUserRepository())
+	repository := newFakeDeviceRepository()
+	service.devices = repository
+	service.sessions = newFakeSessionRepository()
+	return service, sender, repository, server
+}
+
+func requestEnrollmentToken(t *testing.T, service *Service, sender *mockEmailSender, email, clientIP string) string {
+	t.Helper()
+	if err := service.RequestOTP(context.Background(), email, clientIP); err != nil {
+		t.Fatal("RequestOTP() failed")
+	}
+	_, token, err := service.VerifyOTPAndIssueEnrollmentToken(
+		context.Background(),
+		email,
+		sender.latest().code,
+		clientIP,
+	)
+	if err != nil {
+		t.Fatal("VerifyOTPAndIssueEnrollmentToken() failed")
+	}
+	return token
+}
+
+func validDeviceRegistration(name string, registrationID int32) devices.Registration {
+	return devices.Registration{
+		Name:              name,
+		IdentityKeyPublic: bytes.Repeat([]byte{byte(registrationID)}, 32),
+		RegistrationID:    registrationID,
+	}
 }
 
 func TestRequestAndVerifyOTPCreatesUser(t *testing.T) {
@@ -419,5 +513,155 @@ func TestUnconfiguredEmailSenderFailsClosed(t *testing.T) {
 	}
 	if _, found, getErr := store.GetValue(ctx, service.challengeKey("alice@example.com")); getErr != nil || found {
 		t.Fatal("unconfigured email sender left a challenge in Redis")
+	}
+}
+
+func TestEnrollmentTokenExpires(t *testing.T) {
+	service, sender, repository, server := newDeviceEnrollmentFixture(t)
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.40")
+	server.FastForward(enrollmentValidity)
+
+	_, err := service.EnrollDevice(context.Background(), token, validDeviceRegistration("phone", 1))
+	if !errors.Is(err, ErrInvalidEnrollmentToken) {
+		t.Fatalf("EnrollDevice() error = %v, want expired enrollment token", err)
+	}
+	if repository.callCount() != 0 {
+		t.Fatal("expired enrollment token reached the device repository")
+	}
+}
+
+func TestEnrollmentTokenIsSingleUse(t *testing.T) {
+	service, sender, repository, _ := newDeviceEnrollmentFixture(t)
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.41")
+	registration := validDeviceRegistration("phone", 2)
+
+	if _, err := service.EnrollDevice(context.Background(), token, registration); err != nil {
+		t.Fatalf("first EnrollDevice() failed: %v", err)
+	}
+	if _, err := service.EnrollDevice(context.Background(), token, registration); !errors.Is(err, ErrInvalidEnrollmentToken) {
+		t.Fatalf("second EnrollDevice() error = %v, want consumed-token error", err)
+	}
+	if repository.callCount() != 1 {
+		t.Fatalf("device repository calls = %d, want 1", repository.callCount())
+	}
+}
+
+func TestConcurrentEnrollmentTokenConsumptionRegistersOnce(t *testing.T) {
+	service, sender, repository, _ := newDeviceEnrollmentFixture(t)
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.42")
+	registration := validDeviceRegistration("phone", 3)
+
+	const attempts = 16
+	var wait sync.WaitGroup
+	var successfulEnrollments atomic.Int32
+	for range attempts {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if _, err := service.EnrollDevice(context.Background(), token, registration); err == nil {
+				successfulEnrollments.Add(1)
+			}
+		}()
+	}
+	wait.Wait()
+
+	if count := successfulEnrollments.Load(); count != 1 {
+		t.Fatalf("successful enrollments = %d, want 1", count)
+	}
+	if repository.callCount() != 1 {
+		t.Fatalf("device repository calls = %d, want 1", repository.callCount())
+	}
+}
+
+func TestInvalidDeviceRegistrationDoesNotConsumeEnrollmentToken(t *testing.T) {
+	service, sender, repository, _ := newDeviceEnrollmentFixture(t)
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.43")
+	invalid := validDeviceRegistration("phone", 4)
+	invalid.IdentityKeyPublic = invalid.IdentityKeyPublic[:31]
+
+	if _, err := service.EnrollDevice(context.Background(), token, invalid); !errors.Is(err, ErrInvalidDeviceRegistration) {
+		t.Fatalf("EnrollDevice() error = %v, want invalid registration", err)
+	}
+	if repository.callCount() != 0 {
+		t.Fatal("invalid registration reached the device repository")
+	}
+	if _, err := service.EnrollDevice(context.Background(), token, validDeviceRegistration("phone", 4)); err != nil {
+		t.Fatalf("valid retry after input correction failed: %v", err)
+	}
+}
+
+func TestDuplicateDeviceRegistrationIsRejected(t *testing.T) {
+	service, sender, _, _ := newDeviceEnrollmentFixture(t)
+	registration := validDeviceRegistration("phone", 5)
+
+	firstToken := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.44")
+	if _, err := service.EnrollDevice(context.Background(), firstToken, registration); err != nil {
+		t.Fatalf("first device registration failed: %v", err)
+	}
+
+	secondToken := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.45")
+	conflicting := validDeviceRegistration("tablet", 5)
+	if _, err := service.EnrollDevice(context.Background(), secondToken, conflicting); !errors.Is(err, ErrDeviceRegistrationConflict) {
+		t.Fatalf("duplicate registration error = %v, want device registration conflict", err)
+	}
+}
+
+func TestIdenticalDeviceRegistrationRetryIsIdempotent(t *testing.T) {
+	service, sender, repository, _ := newDeviceEnrollmentFixture(t)
+	registration := validDeviceRegistration("phone", 8)
+
+	firstToken := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.49")
+	first, err := service.EnrollDevice(context.Background(), firstToken, registration)
+	if err != nil {
+		t.Fatalf("first device registration failed: %v", err)
+	}
+
+	retryToken := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.50")
+	retried, err := service.EnrollDevice(context.Background(), retryToken, registration)
+	if err != nil {
+		t.Fatalf("identical device registration retry failed: %v", err)
+	}
+	if retried.ID != first.ID || repository.deviceCount() != 1 {
+		t.Fatal("identical retry created a duplicate device")
+	}
+}
+
+func TestEnrollmentRedisErrorFailsClosed(t *testing.T) {
+	service, sender, repository, server := newDeviceEnrollmentFixture(t)
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.46")
+	server.Close()
+
+	if _, err := service.EnrollDevice(context.Background(), token, validDeviceRegistration("phone", 6)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("EnrollDevice() error = %v, want unavailable", err)
+	}
+	if repository.callCount() != 0 {
+		t.Fatal("device registration proceeded after a Redis error")
+	}
+}
+
+func TestEnrollmentPostgreSQLErrorIsSanitized(t *testing.T) {
+	service, sender, repository, _ := newDeviceEnrollmentFixture(t)
+	repository.err = errors.New("database details must not escape")
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.47")
+
+	_, err := service.EnrollDevice(context.Background(), token, validDeviceRegistration("phone", 7))
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("EnrollDevice() error = %v, want unavailable", err)
+	}
+	if strings.Contains(err.Error(), "database details") {
+		t.Fatal("database error escaped the service")
+	}
+}
+
+func TestEnrollmentTokenRedisValueContainsOnlyBoundUserID(t *testing.T) {
+	service, sender, _, _ := newDeviceEnrollmentFixture(t)
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.48")
+	key, valid := service.enrollmentKey(token)
+	if !valid || strings.Contains(key, token) {
+		t.Fatal("enrollment token was not stored under a one-way digest")
+	}
+	value, found, err := service.store.GetValue(context.Background(), key)
+	if err != nil || !found || value != "test-user-id" {
+		t.Fatal("Redis did not store only the user binding for the enrollment token")
 	}
 }

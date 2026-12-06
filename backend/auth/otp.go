@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +16,26 @@ import (
 const otpCodeLength = 6
 
 var ErrInvalidEmail = errors.New("invalid email address")
+
+func generateEnrollmentToken() (string, error) {
+	return generateOpaqueToken()
+}
+
+func generateOpaqueToken() (string, error) {
+	value := make([]byte, 32)
+	if _, err := rand.Read(value); err != nil {
+		return "", errors.New("generate opaque token")
+	}
+	return base64.RawURLEncoding.EncodeToString(value), nil
+}
+
+func decodeOpaqueToken(token string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) != 32 || base64.RawURLEncoding.EncodeToString(raw) != token {
+		return nil, errors.New("invalid opaque token")
+	}
+	return raw, nil
+}
 
 func NormalizeEmail(email string) (string, error) {
 	email = strings.TrimSpace(email)

@@ -3,16 +3,19 @@ package auth
 import (
 	"context"
 	"crypto/hmac"
+	"encoding/base64"
 	"errors"
 	"net"
 	"strings"
 	"time"
 
+	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/devices"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/users"
 )
 
 const (
 	otpValidity          = 5 * time.Minute
+	enrollmentValidity   = 5 * time.Minute
 	requestEmailLimit    = 3
 	requestIPLimit       = 10
 	requestLimitWindow   = 15 * time.Minute
@@ -22,11 +25,14 @@ const (
 )
 
 var (
-	ErrInvalidOTP      = errors.New("invalid or expired one-time code")
-	ErrRateLimited     = errors.New("authentication rate limit exceeded")
-	ErrUnavailable     = errors.New("authentication temporarily unavailable")
-	ErrAccountDisabled = errors.New("account is unavailable")
-	ErrInvalidClientIP = errors.New("invalid client IP address")
+	ErrInvalidOTP                 = errors.New("invalid or expired one-time code")
+	ErrRateLimited                = errors.New("authentication rate limit exceeded")
+	ErrUnavailable                = errors.New("authentication temporarily unavailable")
+	ErrAccountDisabled            = errors.New("account is unavailable")
+	ErrInvalidClientIP            = errors.New("invalid client IP address")
+	ErrInvalidEnrollmentToken     = errors.New("invalid or expired enrollment token")
+	ErrInvalidDeviceRegistration  = errors.New("invalid device registration")
+	ErrDeviceRegistrationConflict = errors.New("device registration conflict")
 )
 
 type ChallengeStore interface {
@@ -37,10 +43,12 @@ type ChallengeStore interface {
 }
 
 type Service struct {
-	secret []byte
-	store  ChallengeStore
-	users  users.Repository
-	sender EmailSender
+	secret   []byte
+	store    ChallengeStore
+	users    users.Repository
+	sender   EmailSender
+	devices  devices.Repository
+	sessions SessionRepository
 }
 
 func NewService(secret []byte, store ChallengeStore, userRepository users.Repository, sender EmailSender) (*Service, error) {
@@ -57,6 +65,43 @@ func NewService(secret []byte, store ChallengeStore, userRepository users.Reposi
 		users:  userRepository,
 		sender: sender,
 	}, nil
+}
+
+func NewServiceWithDeviceRepository(
+	secret []byte,
+	store ChallengeStore,
+	userRepository users.Repository,
+	sender EmailSender,
+	deviceRepository devices.Repository,
+) (*Service, error) {
+	if deviceRepository == nil {
+		return nil, errors.New("device repository is required")
+	}
+	service, err := NewService(secret, store, userRepository, sender)
+	if err != nil {
+		return nil, err
+	}
+	service.devices = deviceRepository
+	return service, nil
+}
+
+func NewServiceWithRepositories(
+	secret []byte,
+	store ChallengeStore,
+	userRepository users.Repository,
+	sender EmailSender,
+	deviceRepository devices.Repository,
+	sessionRepository SessionRepository,
+) (*Service, error) {
+	if sessionRepository == nil {
+		return nil, errors.New("session repository is required")
+	}
+	service, err := NewServiceWithDeviceRepository(secret, store, userRepository, sender, deviceRepository)
+	if err != nil {
+		return nil, err
+	}
+	service.sessions = sessionRepository
+	return service, nil
 }
 
 func (s *Service) RequestOTP(ctx context.Context, rawEmail, rawClientIP string) error {
@@ -108,6 +153,78 @@ func (s *Service) RequestOTP(ctx context.Context, rawEmail, rawClientIP string) 
 }
 
 func (s *Service) VerifyOTP(ctx context.Context, rawEmail, code, rawClientIP string) (users.User, error) {
+	return s.verifyOTP(ctx, rawEmail, code, rawClientIP)
+}
+
+func (s *Service) VerifyOTPAndIssueEnrollmentToken(
+	ctx context.Context,
+	rawEmail, code, rawClientIP string,
+) (users.User, string, error) {
+	user, err := s.verifyOTP(ctx, rawEmail, code, rawClientIP)
+	if err != nil {
+		return users.User{}, "", err
+	}
+	token, err := generateEnrollmentToken()
+	if err != nil {
+		return users.User{}, "", ErrUnavailable
+	}
+	key, valid := s.enrollmentKey(token)
+	if !valid {
+		return users.User{}, "", ErrUnavailable
+	}
+	if err := s.store.SetWithTTL(ctx, key, user.ID, enrollmentValidity); err != nil {
+		return users.User{}, "", ErrUnavailable
+	}
+	return user, token, nil
+}
+
+func (s *Service) EnrollDevice(
+	ctx context.Context,
+	token string,
+	registration devices.Registration,
+) (devices.Device, error) {
+	normalized, err := devices.NormalizeRegistration(registration)
+	if err != nil {
+		return devices.Device{}, ErrInvalidDeviceRegistration
+	}
+	if s.devices == nil {
+		return devices.Device{}, ErrUnavailable
+	}
+	key, valid := s.enrollmentKey(token)
+	if !valid {
+		return devices.Device{}, ErrInvalidEnrollmentToken
+	}
+	userID, found, err := s.store.GetValue(ctx, key)
+	if err != nil {
+		return devices.Device{}, ErrUnavailable
+	}
+	if !found {
+		return devices.Device{}, ErrInvalidEnrollmentToken
+	}
+	consumed, err := s.store.CompareAndDelete(ctx, key, userID)
+	if err != nil {
+		return devices.Device{}, ErrUnavailable
+	}
+	if !consumed {
+		return devices.Device{}, ErrInvalidEnrollmentToken
+	}
+
+	device, err := s.devices.Register(ctx, userID, normalized)
+	switch {
+	case errors.Is(err, devices.ErrInvalidRegistration):
+		return devices.Device{}, ErrInvalidDeviceRegistration
+	case errors.Is(err, devices.ErrRegistrationConflict):
+		return devices.Device{}, ErrDeviceRegistrationConflict
+	case errors.Is(err, devices.ErrUserUnavailable):
+		return devices.Device{}, ErrAccountDisabled
+	case err != nil:
+		return devices.Device{}, ErrUnavailable
+	default:
+		return device, nil
+	}
+}
+
+func (s *Service) verifyOTP(ctx context.Context, rawEmail, code, rawClientIP string) (users.User, error) {
 	email, err := NormalizeEmail(rawEmail)
 	if err != nil {
 		return users.User{}, err
@@ -175,6 +292,15 @@ func (s *Service) VerifyOTP(ctx context.Context, rawEmail, code, rawClientIP str
 	}
 
 	return user, nil
+}
+
+func (s *Service) enrollmentKey(token string) (string, bool) {
+	rawToken, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(rawToken) != 32 || base64.RawURLEncoding.EncodeToString(rawToken) != token {
+		return "", false
+	}
+	digest := keyedDigest(s.secret, "enrollment-token-v1", string(rawToken))
+	return "auth:enrollment:token:" + digest, true
 }
 
 func (s *Service) challengeKey(email string) string {

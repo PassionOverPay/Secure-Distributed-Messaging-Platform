@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,9 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"time"
+
+	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/devices"
 )
 
 type HTTPHandler struct {
@@ -24,11 +28,42 @@ type verifyOTPRequest struct {
 }
 
 type verifyOTPResponse struct {
-	EmailVerified bool `json:"email_verified"`
-	User          struct {
+	EmailVerified   bool   `json:"email_verified"`
+	EnrollmentToken string `json:"enrollment_token"`
+	User            struct {
 		ID    string `json:"id"`
 		Email string `json:"email"`
 	} `json:"user"`
+}
+
+type enrollDeviceRequest struct {
+	EnrollmentToken   string `json:"enrollment_token"`
+	DeviceName        string `json:"device_name"`
+	IdentityKeyPublic string `json:"identity_key_public"`
+	RegistrationID    int32  `json:"registration_id"`
+}
+
+type enrollDeviceResponse struct {
+	DeviceID         string    `json:"device_id"`
+	SessionID        string    `json:"session_id"`
+	AccessToken      string    `json:"access_token"`
+	RefreshToken     string    `json:"refresh_token"`
+	AccessExpiresAt  time.Time `json:"access_expires_at"`
+	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
+	ExpiresAt        time.Time `json:"expires_at"`
+}
+
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+type tokenPairResponse struct {
+	SessionID        string    `json:"session_id"`
+	AccessToken      string    `json:"access_token"`
+	RefreshToken     string    `json:"refresh_token"`
+	AccessExpiresAt  time.Time `json:"access_expires_at"`
+	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
+	ExpiresAt        time.Time `json:"expires_at"`
 }
 
 func NewHTTPHandler(service *Service) *HTTPHandler {
@@ -38,6 +73,10 @@ func NewHTTPHandler(service *Service) *HTTPHandler {
 func (h *HTTPHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/auth/otp/request", h.requestOTP)
 	mux.HandleFunc("/auth/otp/verify", h.verifyOTP)
+	mux.HandleFunc("/auth/devices/enroll", h.enrollDevice)
+	mux.HandleFunc("/auth/refresh", h.refresh)
+	mux.Handle("/auth/logout", h.service.AuthenticationMiddleware(http.HandlerFunc(h.logout)))
+	mux.Handle("/auth/logout-all", h.service.AuthenticationMiddleware(http.HandlerFunc(h.logoutAll)))
 }
 
 func (h *HTTPHandler) requestOTP(w http.ResponseWriter, r *http.Request) {
@@ -84,16 +123,120 @@ func (h *HTTPHandler) verifyOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.service.VerifyOTP(r.Context(), request.Email, request.Code, clientIP)
+	user, enrollmentToken, err := h.service.VerifyOTPAndIssueEnrollmentToken(
+		r.Context(),
+		request.Email,
+		request.Code,
+		clientIP,
+	)
 	if err != nil {
 		writeAuthError(w, err)
 		return
 	}
 
-	response := verifyOTPResponse{EmailVerified: true}
+	response := verifyOTPResponse{EmailVerified: true, EnrollmentToken: enrollmentToken}
 	response.User.ID = user.ID
 	response.User.Email = user.Email
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *HTTPHandler) enrollDevice(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request enrollDeviceRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	identityKeyPublic, err := base64.StdEncoding.Strict().DecodeString(request.IdentityKeyPublic)
+	if err != nil || base64.StdEncoding.EncodeToString(identityKeyPublic) != request.IdentityKeyPublic {
+		writeAuthError(w, ErrInvalidDeviceRegistration)
+		return
+	}
+	device, tokens, err := h.service.EnrollDeviceAndCreateSession(r.Context(), request.EnrollmentToken, devices.Registration{
+		Name:              request.DeviceName,
+		IdentityKeyPublic: identityKeyPublic,
+		RegistrationID:    request.RegistrationID,
+	})
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, enrollDeviceResponse{
+		DeviceID:         device.ID,
+		SessionID:        tokens.SessionID,
+		AccessToken:      tokens.AccessToken,
+		RefreshToken:     tokens.RefreshToken,
+		AccessExpiresAt:  tokens.AccessExpiresAt,
+		RefreshExpiresAt: tokens.RefreshExpiresAt,
+		ExpiresAt:        tokens.ExpiresAt,
+	})
+}
+
+func (h *HTTPHandler) refresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request refreshRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	tokens, err := h.service.RefreshSession(r.Context(), request.RefreshToken)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, tokenPairResponse{
+		SessionID:        tokens.SessionID,
+		AccessToken:      tokens.AccessToken,
+		RefreshToken:     tokens.RefreshToken,
+		AccessExpiresAt:  tokens.AccessExpiresAt,
+		RefreshExpiresAt: tokens.RefreshExpiresAt,
+		ExpiresAt:        tokens.ExpiresAt,
+	})
+}
+
+func (h *HTTPHandler) logout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if err := h.service.Logout(r.Context(), principal); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) logoutAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if err := h.service.LogoutAll(r.Context(), principal.UserID); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) bool {
@@ -140,6 +283,16 @@ func writeAuthError(w http.ResponseWriter, err error) {
 		http.Error(w, "too many authentication attempts", http.StatusTooManyRequests)
 	case errors.Is(err, ErrAccountDisabled):
 		http.Error(w, "authentication unavailable", http.StatusForbidden)
+	case errors.Is(err, ErrInvalidAccessToken),
+		errors.Is(err, ErrInvalidRefreshToken),
+		errors.Is(err, ErrRefreshTokenReuse):
+		http.Error(w, "invalid or expired authentication token", http.StatusUnauthorized)
+	case errors.Is(err, ErrInvalidEnrollmentToken):
+		http.Error(w, "invalid or expired enrollment token", http.StatusUnauthorized)
+	case errors.Is(err, ErrInvalidDeviceRegistration):
+		http.Error(w, "invalid device registration", http.StatusBadRequest)
+	case errors.Is(err, ErrDeviceRegistrationConflict):
+		http.Error(w, "device registration conflict", http.StatusConflict)
 	default:
 		http.Error(w, "authentication temporarily unavailable", http.StatusServiceUnavailable)
 	}

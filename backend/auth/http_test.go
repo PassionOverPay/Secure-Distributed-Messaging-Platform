@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestOTPHTTPFlowDoesNotReturnOTPOrSessionToken(t *testing.T) {
+func TestOTPHTTPFlowReturnsEnrollmentTokenButNotOTP(t *testing.T) {
 	sender := &mockEmailSender{}
 	service, _, _ := newServiceFixture(t, sender, newFakeUserRepository())
 	mux := http.NewServeMux()
@@ -37,11 +39,20 @@ func TestOTPHTTPFlowDoesNotReturnOTPOrSessionToken(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("verify status = %d, want %d", response.Code, http.StatusOK)
 	}
-	body := response.Body.String()
-	if !strings.Contains(body, `"email_verified":true`) ||
-		strings.Contains(body, code) ||
-		strings.Contains(body, "token") {
-		t.Fatal("verification response did not clearly limit itself to email identity verification")
+	var verified verifyOTPResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &verified); err != nil {
+		t.Fatal("verification response was not valid JSON")
+	}
+	tokenBytes, err := base64.RawURLEncoding.DecodeString(verified.EnrollmentToken)
+	if err != nil || !verified.EmailVerified || len(tokenBytes) != 32 || verified.User.Email != "alice@example.com" {
+		t.Fatal("successful verification did not return a 256-bit enrollment token")
+	}
+	var responseFields map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &responseFields); err != nil {
+		t.Fatal("verification response was not valid JSON")
+	}
+	if _, includesOTP := responseFields["code"]; includesOTP {
+		t.Fatal("verification response included an OTP field")
 	}
 }
 
@@ -76,5 +87,63 @@ func TestOTPHTTPRejectsInvalidRequestMethod(t *testing.T) {
 
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+	}
+}
+
+func TestDeviceEnrollmentHTTPRejectsUserIDSubstitution(t *testing.T) {
+	service, sender, repository, _ := newDeviceEnrollmentFixture(t)
+	mux := http.NewServeMux()
+	NewHTTPHandler(service).RegisterRoutes(mux)
+	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.32")
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	body, err := json.Marshal(map[string]any{
+		"enrollment_token":    token,
+		"device_name":         "phone",
+		"identity_key_public": key,
+		"registration_id":     42,
+		"user_id":             "attacker-controlled-user",
+		"private_key":         key,
+	})
+	if err != nil {
+		t.Fatal("encode enrollment request")
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/auth/devices/enroll", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("user ID substitution status = %d, want %d", response.Code, http.StatusBadRequest)
+	}
+	if repository.callCount() != 0 {
+		t.Fatal("user ID substitution reached the device repository")
+	}
+
+	body, err = json.Marshal(map[string]any{
+		"enrollment_token":    token,
+		"device_name":         "phone",
+		"identity_key_public": key,
+		"registration_id":     42,
+	})
+	if err != nil {
+		t.Fatal("encode valid enrollment request")
+	}
+	request = httptest.NewRequest(http.MethodPost, "/auth/devices/enroll", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	response = httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("valid enrollment status = %d, want %d: %s", response.Code, http.StatusCreated, response.Body.String())
+	}
+	var enrolled enrollDeviceResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &enrolled); err != nil {
+		t.Fatal("enrollment response was not valid JSON")
+	}
+	accessBytes, accessErr := base64.RawURLEncoding.DecodeString(enrolled.AccessToken)
+	refreshBytes, refreshErr := base64.RawURLEncoding.DecodeString(enrolled.RefreshToken)
+	if enrolled.DeviceID == "" || enrolled.SessionID == "" ||
+		accessErr != nil || len(accessBytes) != 32 ||
+		refreshErr != nil || len(refreshBytes) != 32 {
+		t.Fatal("enrollment did not return its device and session credentials")
 	}
 }

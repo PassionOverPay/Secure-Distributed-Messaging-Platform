@@ -4,7 +4,7 @@
 
 Secure Distributed Messaging Platform is a planned real-time messaging application inspired by Signal and WhatsApp. It is intended to explore end-to-end encryption, reliable distributed message processing, concurrent Go services, and careful relational database engineering.
 
-**Current status: infrastructure integration prototype.** The Go API can publish development events to RabbitMQ, and a separate worker retrieves a configured value from Redis before acknowledging each valid event. User authentication, product messaging, database schema/migrations, cryptographic functions, and frontend components are not implemented.
+**Current status: infrastructure and authentication prototype.** The Go API supports email OTP verification, one-time device enrollment, opaque access and refresh tokens, refresh-token rotation, and session revocation. PostgreSQL stores authentication state; the API can publish development events to RabbitMQ, and a separate worker retrieves a configured value from Redis before acknowledging each valid event. Product messaging, protocol cryptography, and frontend components are not implemented.
 
 ## Objectives
 
@@ -18,7 +18,7 @@ Secure Distributed Messaging Platform is a planned real-time messaging applicati
 
 The backend is organized as a domain-oriented modular monolith. The API process will expose REST operations and WebSocket connections; a separate worker process will handle asynchronous jobs. Both will use shared domain boundaries and infrastructure adapters. The React/TypeScript frontend will communicate with the API over HTTPS and real-time connections over secure WebSockets.
 
-Neon PostgreSQL is configured for future durable relational data. This prototype does not connect to PostgreSQL. RabbitMQ provides the durable development event queue; Redis is used by the worker for a temporary key lookup.
+PostgreSQL provides durable user, device, and session storage through `pgx` and SQL migrations. RabbitMQ provides the durable development event queue; Redis stores temporary OTP and device-enrollment state.
 
 ## Planned technology stack
 
@@ -99,8 +99,12 @@ npm run build
 npm start
 ```
 
-The API binds to `127.0.0.1` on `API_PORT` (default `8080`). `GET /health/live` checks process liveness and `GET /health/ready` checks the RabbitMQ connection. `POST /dev/events` publishes a small JSON event to the durable `dev.events` queue. Start the separate worker with `go run ./cmd/worker` from `backend`. No PostgreSQL connection or schema/migrations are used by this prototype.
+The API binds to `127.0.0.1` on `API_PORT` (default `8080`). `GET /health/live` checks process liveness and `GET /health/ready` checks RabbitMQ, PostgreSQL, and Redis. `POST /dev/events` publishes a small JSON event to the durable `dev.events` queue. Start the separate worker with `go run ./cmd/worker` from `backend`.
 
 The API requires SMTP configuration to send email verification codes. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM`; the SMTP server must support STARTTLS.
+
+Authentication endpoints are `POST /auth/otp/request`, `POST /auth/otp/verify`, `POST /auth/devices/enroll`, `POST /auth/refresh`, `POST /auth/logout`, and `POST /auth/logout-all`. Successful OTP verification returns a five-minute, single-use enrollment token. Device enrollment accepts `device_name`, `identity_key_public` (standard Base64-encoded raw 32-byte Ed25519 public key), and positive `registration_id`; active registration IDs are unique per user, and an identical registration retry with a fresh enrollment token returns the existing device. The endpoint does not accept a client-selected user ID or private key. The server validates key encoding and length but does not perform protocol-level Ed25519 point validation.
+
+Successful device enrollment creates a session and returns opaque access and refresh tokens. Access tokens last 15 minutes; refresh tokens last at most 30 days and rotate on use. Only SHA-256 token hashes are persisted. Reuse of a consumed refresh token revokes its session. Logout revokes the authenticated session, and logout-all revokes the authenticated user's sessions. Apply migration `000004_sessions` before using session endpoints. The API listener itself uses HTTP on loopback; production deployments must expose token-bearing endpoints only through a trusted TLS-terminating proxy or equivalent HTTPS configuration.
 
 See [the development roadmap](docs/development/development-roadmap.md) for the planned implementation sequence and the architecture documents for detailed design intent.

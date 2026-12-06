@@ -76,11 +76,13 @@ func run() error {
 		return errors.New("Redis startup ping failed")
 	}
 
-	authService, err := auth.NewService(
+	authService, err := auth.NewServiceWithRepositories(
 		settings.OTPHMACSecret,
 		redisClient,
 		postgres.NewUserRepository(databasePool),
 		emailSender,
+		postgres.NewDeviceRepository(databasePool),
+		postgres.NewSessionRepository(databasePool),
 	)
 	if err != nil {
 		return err
