@@ -1,4 +1,4 @@
-# Relay frontend
+# notWhatsapp frontend
 
 ## Local development
 

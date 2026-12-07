@@ -1,8 +1,8 @@
-# Secure Distributed Messaging Platform
+# notWhatsapp
 
 ## Overview
 
-Secure Distributed Messaging Platform is a planned real-time messaging application inspired by Signal and WhatsApp. It is intended to explore end-to-end encryption, reliable distributed message processing, concurrent Go services, and careful relational database engineering.
+notWhatsapp is a real-time messaging application exploring end-to-end encryption, reliable distributed message processing, concurrent Go services, and careful relational database engineering.
 
 **Current status: integrated messaging prototype.** The Go API and React/TypeScript frontend support OTP authentication, device enrollment, conversations, encrypted message transport, offline synchronization, and WebSocket delivery. The browser has an experimental direct-message encryption prototype; it is not an independently reviewed protocol and is not production-ready. Group encryption, multiple recipient devices, forward secrecy, and a reviewed ratcheting protocol are not implemented.
 

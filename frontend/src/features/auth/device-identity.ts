@@ -114,7 +114,7 @@ export async function getOrCreateDeviceIdentity(
     encryptionKeyPublic: encryption.publicKey,
     identityVersion: 2,
     registrationId: (registrationID[0] % 0x7fffffff) + 1,
-    deviceName: "Relay Web Browser",
+    deviceName: "notWhatsapp Web Browser",
   };
   await saveDeviceIdentity(identity);
   return identity;

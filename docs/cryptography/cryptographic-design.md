@@ -64,12 +64,18 @@ non-canonical JSON, invalid identifiers, invalid key fingerprints, and
 incorrect salt, nonce, ciphertext, or signature lengths. A fixed-order JSON
 array binds the conversation, identities, devices, client ID, and key
 fingerprints into the HKDF context and AES-GCM associated data, with distinct
-`relay-e2ee-v1/hkdf` and `relay-e2ee-v1/aad` domain prefixes. A separate
-`relay-e2ee-v1/signature` domain prefix signs a fixed-order array containing
+`notwhatsapp-e2ee-v1/hkdf` and `notwhatsapp-e2ee-v1/aad` domain prefixes. A
+separate `notwhatsapp-e2ee-v1/signature` domain prefix signs a fixed-order array containing
 the envelope version, suite, bindings, sender public key, salt, nonce, and
 ciphertext. The receiver verifies the Ed25519 signature against the directory
 key and checks that all sender/recipient IDs and fingerprints match the
 directory, local device, conversation, and local TOFU pin before decryption.
+
+These domain prefixes are part of the cryptographic protocol, not display
+branding. Replacing the previous `relay-e2ee-v1` prefixes changes signature
+verification and key derivation; existing envelopes created with those
+prefixes are incompatible with this implementation even though the envelope
+protocol version remains 1.
 
 The backend receives only the encoded ciphertext envelope and routing
 metadata. It does not validate the envelope signature or decrypt content.

@@ -65,7 +65,7 @@ export function AuthPage() {
           </span>
           <span>
             <span className="block text-xl font-semibold tracking-tight text-slate-900">
-              relay
+              notWhatsapp
             </span>
             <span className="block text-[10px] font-medium tracking-[0.12em] text-slate-400">
               MESSAGES, IN SYNC
@@ -75,7 +75,7 @@ export function AuthPage() {
 
         <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xl shadow-slate-900/5 sm:p-8">
           <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-            {step === "email" ? "Sign in to Relay" : "Check your email"}
+            {step === "email" ? "Sign in to notWhatsapp" : "Check your email"}
           </h1>
           <p className="mt-2 text-sm leading-6 text-slate-500">
             {step === "email"

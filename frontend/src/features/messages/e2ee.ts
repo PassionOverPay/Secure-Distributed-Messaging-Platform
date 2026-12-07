@@ -503,7 +503,7 @@ async function deriveMessageKey(
       name: "HKDF",
       hash: "SHA-256",
       salt: asArrayBuffer(salt),
-      info: asArrayBuffer(domainSeparated("relay-e2ee-v1/hkdf", context)),
+      info: asArrayBuffer(domainSeparated("notwhatsapp-e2ee-v1/hkdf", context)),
     },
     hkdfKey,
     { name: "AES-GCM", length: 256 },
@@ -515,7 +515,7 @@ async function deriveMessageKey(
 function contextBytes(fields: EnvelopeFields): Uint8Array {
   return utf8.encode(
     JSON.stringify([
-      "relay-e2ee-v1",
+      "notwhatsapp-e2ee-v1",
       fields.conversation_id,
       fields.sender_user_id,
       fields.sender_device_id,
@@ -530,12 +530,12 @@ function contextBytes(fields: EnvelopeFields): Uint8Array {
 }
 
 function associatedData(fields: EnvelopeFields): Uint8Array {
-  return domainSeparated("relay-e2ee-v1/aad", contextBytes(fields));
+  return domainSeparated("notwhatsapp-e2ee-v1/aad", contextBytes(fields));
 }
 
 function signatureBytes(fields: EnvelopeFields): Uint8Array {
   return domainSeparated(
-    "relay-e2ee-v1/signature",
+    "notwhatsapp-e2ee-v1/signature",
     utf8.encode(
       JSON.stringify([
         fields.protocol_version,

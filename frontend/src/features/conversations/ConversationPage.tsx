@@ -447,13 +447,13 @@ export function ConversationPage() {
           className="flex w-full shrink-0 flex-col border-r border-slate-200/80 bg-white md:w-[350px] xl:w-[390px]"
         >
           <header className="flex h-[76px] items-center justify-between border-b border-slate-100 px-5">
-            <a aria-label="Relay home" className="flex items-center gap-3" href="/">
+            <a aria-label="notWhatsapp home" className="flex items-center gap-3" href="/">
               <span className="grid size-10 place-items-center rounded-xl bg-emerald-700 text-white shadow-sm shadow-emerald-900/15">
                 <MessageCircle aria-hidden="true" size={20} />
               </span>
               <span>
                 <span className="block text-[17px] font-semibold tracking-tight text-slate-900">
-                  relay
+                  notWhatsapp
                 </span>
                 <span className="block text-[11px] font-medium tracking-wide text-slate-400">
                   MESSAGES, IN SYNC
