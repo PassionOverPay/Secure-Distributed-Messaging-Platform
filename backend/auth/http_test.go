@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -96,13 +98,19 @@ func TestDeviceEnrollmentHTTPRejectsUserIDSubstitution(t *testing.T) {
 	NewHTTPHandler(service).RegisterRoutes(mux)
 	token := requestEnrollmentToken(t, service, sender, "alice@example.com", "192.0.2.32")
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	encryptionKey, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal("generate enrollment test key:", err)
+	}
+	encryptionKeyEncoded := base64.StdEncoding.EncodeToString(encryptionKey.PublicKey().Bytes())
 	body, err := json.Marshal(map[string]any{
-		"enrollment_token":    token,
-		"device_name":         "phone",
-		"identity_key_public": key,
-		"registration_id":     42,
-		"user_id":             "attacker-controlled-user",
-		"private_key":         key,
+		"enrollment_token":      token,
+		"device_name":           "phone",
+		"identity_key_public":   key,
+		"encryption_key_public": encryptionKeyEncoded,
+		"registration_id":       42,
+		"user_id":               "attacker-controlled-user",
+		"private_key":           key,
 	})
 	if err != nil {
 		t.Fatal("encode enrollment request")
@@ -124,6 +132,25 @@ func TestDeviceEnrollmentHTTPRejectsUserIDSubstitution(t *testing.T) {
 		"device_name":         "phone",
 		"identity_key_public": key,
 		"registration_id":     42,
+	})
+	if err != nil {
+		t.Fatal("encode enrollment missing an encryption key")
+	}
+	request = httptest.NewRequest(http.MethodPost, "/auth/devices/enroll", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	response = httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || repository.callCount() != 0 {
+		t.Fatalf("missing encryption key status/repository calls = %d/%d, want %d/0",
+			response.Code, repository.callCount(), http.StatusBadRequest)
+	}
+
+	body, err = json.Marshal(map[string]any{
+		"enrollment_token":      token,
+		"device_name":           "phone",
+		"identity_key_public":   key,
+		"encryption_key_public": encryptionKeyEncoded,
+		"registration_id":       42,
 	})
 	if err != nil {
 		t.Fatal("encode valid enrollment request")

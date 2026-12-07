@@ -3,6 +3,8 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -359,11 +361,20 @@ func newMessagingIntegrationPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("create isolated PostgreSQL test pool:", err)
 	}
+	var currentSchema string
+	if err := pool.QueryRow(ctx, `SELECT current_schema()`).Scan(&currentSchema); err != nil {
+		t.Fatal("verify isolated PostgreSQL test schema:", err)
+	}
+	if currentSchema != schema {
+		t.Fatalf("PostgreSQL test pool uses schema %q, want isolated schema %q", currentSchema, schema)
+	}
 
 	for _, name := range []string{
 		"000001_initial_schema.up.sql",
 		"000002_messaging.up.sql",
 		"000003_sender_keys_outbox.up.sql",
+		"000005_message_event_inbox.up.sql",
+		"000006_device_encryption_keys.up.sql",
 	} {
 		migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
 		if err != nil {
@@ -374,6 +385,30 @@ func newMessagingIntegrationPool(t *testing.T) *pgxpool.Pool {
 		}
 	}
 	return pool
+}
+
+func TestMessagingIntegrationPoolsUseIsolatedSchemas(t *testing.T) {
+	var mu sync.Mutex
+	schemas := make(map[string]bool)
+
+	for _, name := range []string{"first", "second"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := newMessagingIntegrationPool(t)
+
+			var schema string
+			if err := pool.QueryRow(context.Background(), `SELECT current_schema()`).Scan(&schema); err != nil {
+				t.Fatal("read isolated PostgreSQL test schema:", err)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if schemas[schema] {
+				t.Errorf("integration test pools share schema %q", schema)
+			}
+			schemas[schema] = true
+		})
+	}
 }
 
 func createDirectMessageFixture(t *testing.T, pool *pgxpool.Pool) messageTestFixture {
@@ -415,10 +450,16 @@ func createUserAndDevice(t *testing.T, pool *pgxpool.Pool) (string, string) {
 		t.Fatal("create test user:", err)
 	}
 	deviceID := newTestUUID(t, pool)
+	encryptionKey, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal("generate test device encryption key:", err)
+	}
 	_, err = pool.Exec(context.Background(), `
-		INSERT INTO devices (id, user_id, device_name, identity_key_public, registration_id)
-		VALUES ($1, $2, 'test device', $3, 1)
-	`, deviceID, userID, []byte("test-public-key"))
+		INSERT INTO devices (
+			id, user_id, device_name, identity_key_public, encryption_key_public, registration_id
+		)
+		VALUES ($1, $2, 'test device', $3, $4, 1)
+	`, deviceID, userID, make([]byte, 32), encryptionKey.PublicKey().Bytes())
 	if err != nil {
 		t.Fatal("create test device:", err)
 	}

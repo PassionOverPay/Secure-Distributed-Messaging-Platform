@@ -1,33 +1,104 @@
-# Cryptographic design intent
+# Cryptographic design and implementation status
 
-This document records intended security properties and responsibilities; it is not a protocol specification. No cryptographic algorithms or protocol implementations are included in this repository.
+This document describes the experimental direct-message prototype currently in
+the frontend. It is a record of implementation details, **not an independent
+security review or a production protocol specification**. The implementation
+uses standard Web Crypto primitives but composes them into a custom protocol;
+the repository's production standard remains a maintained, independently
+reviewed protocol and library.
 
-## Security objectives
+## Current direct-message prototype
 
-- Provide end-to-end confidentiality and integrity for message content between authorized devices.
-- Prevent the server from accessing users' private keys or plaintext messages.
-- Limit the impact of a later key compromise through forward secrecy and post-compromise recovery properties provided by the selected protocol.
-- Make device identity, key changes, and trust verification understandable to users.
-- Minimize and protect server-visible metadata, which remains distinct from encrypted message content.
+### Device keys and enrollment
 
-## Client-side cryptographic operations
+- Each browser device has an Ed25519 signing identity and a P-256 ECDH key
+  pair. Private keys are non-extractable `CryptoKey` values persisted in the
+  `relay-auth` IndexedDB database. The encryption-key public value is standard
+  Base64 of the uncompressed 65-byte P-256 point.
+- `POST /auth/devices/enroll` accepts `identity_key_public`,
+  `encryption_key_public`, and `registration_id`. Migration
+  `000006_device_encryption_keys` adds a nullable `devices.encryption_key_public`
+  column. A legacy registration with the same Ed25519 identity can populate
+  this column once without rotating that identity.
+- Existing browser records without an encryption key and without an
+  `identityVersion` are treated as legacy and upgraded during an explicit OTP
+  enrollment. A versioned record with missing or invalid keys is not silently
+  replaced. Losing browser key data can make previously received messages
+  undecryptable; there is no key backup or recovery process.
 
-All private-key operations and message encryption/decryption belong on clients:
+### Key directory and TOFU
 
-- **Identity keys and device identity:** Each device has a cryptographic identity, with public identity information published for peer verification. Account authentication and cryptographic identity verification are separate concerns.
-- **Key exchange and prekeys:** A device publishes public signed prekeys and one-time prekeys. Clients use a reviewed Signal-compatible session-establishment protocol, with X3DH or PQXDH-style concepts as appropriate to the selected library and its supported versions. The server acts as a public-key directory and may atomically provide a one-time prekey; it does not perform secret key agreement.
-- **Session establishment:** Client devices combine their private identity/prekey material and the peer's public key bundle locally to establish session state. The exact protocol, wire format, and multi-device behavior require a dedicated protocol decision.
-- **Double Ratchet:** A reviewed implementation may use Double Ratchet concepts to derive evolving message keys and support forward secrecy and post-compromise security. Ratchet state is sensitive client-side state and must be persisted and updated safely by the client.
-- **Group messaging:** Use the Sender Keys approach, with a separate Sender Key for each sending device. Sender Key material and private keys remain client-side; membership alone never grants access to historical decryption keys. Historical access requires an explicit end-to-end encrypted key-sharing operation.
-- **Authenticated encryption:** Messages are protected with an established AEAD construction such as ChaCha20-Poly1305 or AES-256-GCM, selected through the reviewed protocol/library rather than ad hoc negotiation. Protocol-required associated data binds relevant envelope context.
-- **Key verification and identity changes:** Clients should provide a way to verify peer/device identity keys and clearly notify users when identity changes. The policy for key transparency, recovery, and device revocation remains open.
+`GET /conversations/{conversation_id}/keys` requires authentication and active
+conversation membership. It is available for direct conversations only and
+returns `conversation_id`, `requester_device_id`, and exactly one `recipient`
+device containing its user/device IDs, Ed25519 and P-256 public keys, and
+`sha256:<lowercase hex>` fingerprints. The endpoint refuses missing keys and
+multiple active recipient devices; group and multi-device encryption are not
+implemented.
 
-## Server-side responsibilities and limits
+On first use, the browser pins the peer device ID and both fingerprints in
+IndexedDB, scoped to the conversation and peer user. Fingerprint changes stop
+send and receive operations until the user explicitly confirms the displayed
+new values. The UI recommends comparing fingerprints over a separate trusted
+channel. Trust on first use (TOFU) cannot identify a malicious directory on
+the first connection, and this prototype has no key transparency service.
 
-The server may authenticate API clients, authorize conversation membership, store and distribute public key material, accept and persist encrypted envelopes, and route ciphertext to devices. It may store server-visible routing, timing, delivery, and other metadata needed for operation, subject to an explicit minimization and retention policy.
+### Message envelope and algorithms
 
-**The server must never have access to users' private keys or plaintext messages.** Transport encryption (TLS/WSS) protects network links but does not replace end-to-end encryption. Backend validation must treat ciphertext as opaque and must not add server-side decryption paths.
+The client uses ECDH over P-256, HKDF-SHA-256, AES-256-GCM with a 128-bit tag,
+and Ed25519 signatures. Each message uses a fresh random 32-byte HKDF salt and
+12-byte GCM nonce. Protocol version 1 identifies the algorithm suite as
+`ECDH-P256/HKDF-SHA256/AES-256-GCM/Ed25519`.
 
-## Implementation standard
+The UTF-8 envelope is canonical JSON with these fields, in this order:
 
-Production-grade cryptography must rely on established, reviewed implementations and protocols maintained by qualified experts. Do not design custom cryptographic primitives or invent protocol variants. Before implementation, select and review a suitable maintained client library, supported platforms, upgrade policy, interoperability requirements, and security review plan. X25519, Ed25519, HKDF, AEAD, X3DH/PQXDH, and Double Ratchet are planned concepts only, not a commitment to hand-implement those components.
+1. `protocol_version`, `algorithm`
+2. `conversation_id`, `sender_user_id`, `sender_device_id`,
+   `recipient_user_id`, `recipient_device_id`, `client_message_id`
+3. `sender_identity_fingerprint`, `sender_encryption_fingerprint`,
+   `recipient_encryption_fingerprint`, `sender_encryption_key_public`
+4. `salt`, `nonce`, `ciphertext`, `signature`
+
+Binary fields are standard Base64. The parser rejects missing/extra fields,
+non-canonical JSON, invalid identifiers, invalid key fingerprints, and
+incorrect salt, nonce, ciphertext, or signature lengths. A fixed-order JSON
+array binds the conversation, identities, devices, client ID, and key
+fingerprints into the HKDF context and AES-GCM associated data, with distinct
+`relay-e2ee-v1/hkdf` and `relay-e2ee-v1/aad` domain prefixes. A separate
+`relay-e2ee-v1/signature` domain prefix signs a fixed-order array containing
+the envelope version, suite, bindings, sender public key, salt, nonce, and
+ciphertext. The receiver verifies the Ed25519 signature against the directory
+key and checks that all sender/recipient IDs and fingerprints match the
+directory, local device, conversation, and local TOFU pin before decryption.
+
+The backend receives only the encoded ciphertext envelope and routing
+metadata. It does not validate the envelope signature or decrypt content.
+This design's static ECDH device keys do not provide forward secrecy,
+post-compromise recovery, or ratcheting.
+
+## Local persistence, transport, and limits
+
+The browser stores both decrypted received plaintext and outgoing retry
+plaintext in the `relay-messages` IndexedDB database. It also stores ciphertext,
+per-conversation sync cursors, and pending ACK IDs. Verified incoming messages
+and cursor/ACK state are persisted in a transaction before ACK; retry state is
+persisted before the submission request. This survives reloads but is not
+encrypted at rest and is accessible to same-origin JavaScript and browser
+profile access. Clearing site data removes these keys and local message state.
+
+The server can observe account/device IDs, conversation and routing metadata,
+sequence numbers, key fingerprints, timestamps, delivery state, and ciphertext
+length. TLS/WSS protects network links but is separate from application-layer
+message encryption.
+
+## Production requirements
+
+This custom implementation explicitly does not meet the production
+cryptography standard. It has not received an independent cryptographic
+protocol review and lacks forward secrecy, ratcheting, post-compromise
+recovery, key transparency, recovery, group encryption, and multiple recipient
+device support. Do not rely on it for sensitive or production communications.
+Before production use, replace it with a maintained, independently reviewed
+protocol/library and review its key lifecycle, browser storage, migration,
+interoperability, and operational threat model. Do not weaken the backend's
+ciphertext validation or describe this prototype as audited or fully secure.

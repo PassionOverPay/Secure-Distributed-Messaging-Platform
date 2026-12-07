@@ -60,10 +60,21 @@ func TestOutboxRepositoryPostgresIntegration(t *testing.T) {
 			t.Fatal("claim pending outbox event:", err)
 		}
 		event := findOutboxTestEvent(t, claimed, eventID)
-		if event.AttemptCount != 1 || !event.LeaseExpiresAt.After(time.Now()) ||
+		if event.AttemptCount != 1 ||
 			event.EventType != "message.created" || event.AggregateID == "" ||
 			string(event.Payload) != `{"message_id":"message-1"}` {
 			t.Fatalf("claimed outbox event = %+v", event)
+		}
+		var leaseActive bool
+		if err := pool.QueryRow(ctx, `
+			SELECT available_at > NOW()
+			FROM outbox_events
+			WHERE id = $1
+		`, eventID).Scan(&leaseActive); err != nil {
+			t.Fatal("check claimed outbox lease:", err)
+		}
+		if !leaseActive {
+			t.Fatalf("claimed outbox lease has expired: %s", event.LeaseExpiresAt)
 		}
 
 		var publishedAt *time.Time

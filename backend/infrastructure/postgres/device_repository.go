@@ -54,7 +54,8 @@ func (r *DeviceRepository) Register(
 	}
 
 	existing, err := scanDevice(tx.QueryRow(ctx, `
-		SELECT id::text, user_id::text, device_name, identity_key_public, registration_id
+		SELECT id::text, user_id::text, device_name, identity_key_public,
+		       encryption_key_public, registration_id
 		FROM devices
 		WHERE user_id = $1 AND registration_id = $2 AND revoked_at IS NULL
 		FOR UPDATE
@@ -62,6 +63,18 @@ func (r *DeviceRepository) Register(
 	if err == nil {
 		if existing.Name != registration.Name ||
 			!bytes.Equal(existing.IdentityKeyPublic, registration.IdentityKeyPublic) {
+			return devices.Device{}, devices.ErrRegistrationConflict
+		}
+		if len(existing.EncryptionKeyPublic) == 0 {
+			if _, err := tx.Exec(ctx, `
+				UPDATE devices
+				SET encryption_key_public = $2
+				WHERE id = $1 AND encryption_key_public IS NULL
+			`, existing.ID, registration.EncryptionKeyPublic); err != nil {
+				return devices.Device{}, errors.New("register device")
+			}
+			existing.EncryptionKeyPublic = append([]byte(nil), registration.EncryptionKeyPublic...)
+		} else if !bytes.Equal(existing.EncryptionKeyPublic, registration.EncryptionKeyPublic) {
 			return devices.Device{}, devices.ErrRegistrationConflict
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -74,10 +87,14 @@ func (r *DeviceRepository) Register(
 	}
 
 	device, err := scanDevice(tx.QueryRow(ctx, `
-		INSERT INTO devices (id, user_id, device_name, identity_key_public, registration_id)
-		VALUES (gen_random_uuid(), $1, $2, $3, $4)
-		RETURNING id::text, user_id::text, device_name, identity_key_public, registration_id
-	`, lockedUserID, registration.Name, registration.IdentityKeyPublic, registration.RegistrationID))
+		INSERT INTO devices (
+			id, user_id, device_name, identity_key_public, encryption_key_public, registration_id
+		)
+		VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)
+		RETURNING id::text, user_id::text, device_name, identity_key_public,
+		          encryption_key_public, registration_id
+	`, lockedUserID, registration.Name, registration.IdentityKeyPublic,
+		registration.EncryptionKeyPublic, registration.RegistrationID))
 	if err != nil {
 		return devices.Device{}, errors.New("register device")
 	}
@@ -94,6 +111,7 @@ func scanDevice(row pgx.Row) (devices.Device, error) {
 		&device.UserID,
 		&device.Name,
 		&device.IdentityKeyPublic,
+		&device.EncryptionKeyPublic,
 		&device.RegistrationID,
 	); err != nil {
 		return devices.Device{}, err

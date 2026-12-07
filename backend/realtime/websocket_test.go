@@ -264,6 +264,48 @@ func TestWebSocketTracksConnectionsAndBroadcastsToUser(t *testing.T) {
 	}
 }
 
+func TestSendToDeviceQueuesOnOnlyOneOfMultipleConnections(t *testing.T) {
+	consumer := &fakeTicketConsumer{
+		principals: map[string]auth.Principal{
+			"device": {UserID: "user-1", DeviceID: "device-1", SessionID: "session-1"},
+		},
+	}
+	manager, server := newWebSocketFixture(t, ManagerConfig{}, consumer)
+	clients := make([]*websocket.Conn, 0, 2)
+	for i := 0; i < 2; i++ {
+		client, response, err := dialWebSocket(server, "device", testOrigin)
+		if err != nil {
+			t.Fatalf("dial WebSocket: response=%v err=%v", response, err)
+		}
+		clients = append(clients, client)
+		defer client.Close()
+	}
+	waitForCount(t, manager, "user-1", "device-1", 2)
+
+	if err := manager.SendToDevice("user-1", "device-1", Envelope{Type: "message.created"}); err != nil {
+		t.Fatalf("SendToDevice() error = %v", err)
+	}
+	results := make(chan error, len(clients))
+	for _, client := range clients {
+		if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		go func(client *websocket.Conn) {
+			_, _, err := client.ReadMessage()
+			results <- err
+		}(client)
+	}
+	accepted := 0
+	for range clients {
+		if err := <-results; err == nil {
+			accepted++
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("connections receiving message = %d, want exactly one", accepted)
+	}
+}
+
 func TestWebSocketConnectionCleanupAndSessionDisconnect(t *testing.T) {
 	consumer := &fakeTicketConsumer{
 		principals: map[string]auth.Principal{

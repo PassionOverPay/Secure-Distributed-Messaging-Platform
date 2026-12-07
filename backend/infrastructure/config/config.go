@@ -21,6 +21,7 @@ type Config struct {
 	RedisCheckKey           string
 	DatabaseURL             string
 	OTPHMACSecret           []byte
+	APIAllowedOrigins       []string
 	WebSocketAllowedOrigins []string
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
@@ -92,6 +93,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	apiAllowedOrigins, err := parseAPIOrigins(os.Getenv("API_ALLOWED_ORIGINS"))
+	if err != nil {
+		return Config{}, err
+	}
 
 	outboxPollInterval, err := durationSetting("OUTBOX_POLL_INTERVAL", time.Second)
 	if err != nil {
@@ -126,6 +131,7 @@ func Load() (Config, error) {
 		RedisCheckKey:           checkKey,
 		DatabaseURL:             databaseURL,
 		OTPHMACSecret:           otpHMACSecret,
+		APIAllowedOrigins:       apiAllowedOrigins,
 		WebSocketAllowedOrigins: allowedOrigins,
 		OutboxPollInterval:      outboxPollInterval,
 		OutboxBatchSize:         outboxBatchSize,
@@ -160,6 +166,17 @@ func integerSetting(name string, defaultValue int) (int, error) {
 }
 
 func parseWebSocketOrigins(value string) ([]string, error) {
+	return parseExplicitOrigins(value, "WS_ALLOWED_ORIGINS")
+}
+
+func parseAPIOrigins(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		value = "http://127.0.0.1:5173"
+	}
+	return parseExplicitOrigins(value, "API_ALLOWED_ORIGINS")
+}
+
+func parseExplicitOrigins(value, settingName string) ([]string, error) {
 	var origins []string
 	for _, entry := range strings.Split(value, ",") {
 		origin := strings.TrimSpace(entry)
@@ -171,12 +188,12 @@ func parseWebSocketOrigins(value string) ([]string, error) {
 			(parsed.Scheme != "http" && parsed.Scheme != "https") ||
 			parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" ||
 			parsed.Fragment != "" || origin != parsed.Scheme+"://"+parsed.Host {
-			return nil, errors.New("WS_ALLOWED_ORIGINS must contain explicit HTTP or HTTPS origins without paths or wildcards")
+			return nil, fmt.Errorf("%s must contain explicit HTTP or HTTPS origins without paths or wildcards", settingName)
 		}
 		origins = append(origins, origin)
 	}
 	if len(origins) == 0 {
-		return nil, errors.New("WS_ALLOWED_ORIGINS must contain at least one explicit origin")
+		return nil, fmt.Errorf("%s must contain at least one explicit origin", settingName)
 	}
 	return origins, nil
 }

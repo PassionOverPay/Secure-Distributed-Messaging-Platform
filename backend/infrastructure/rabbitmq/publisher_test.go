@@ -15,7 +15,7 @@ func TestAwaitConfirmationRejectsNegativeConfirmation(t *testing.T) {
 	publisher := confirmationTestPublisher()
 	publisher.confirms <- amqp.Confirmation{DeliveryTag: 1, Ack: false}
 
-	err := publisher.awaitConfirmationLocked(context.Background(), 1, false)
+	err := publisher.awaitConfirmationLocked(context.Background(), 1, "", false)
 	if !errors.Is(err, ErrPublishNacked) {
 		t.Fatalf("awaitConfirmationLocked() error = %v, want ErrPublishNacked", err)
 	}
@@ -26,9 +26,76 @@ func TestAwaitConfirmationRejectsReturnedMessage(t *testing.T) {
 	publisher.returns <- amqp.Return{MessageId: "event-1"}
 	publisher.confirms <- amqp.Confirmation{DeliveryTag: 1, Ack: true}
 
-	err := publisher.awaitConfirmationLocked(context.Background(), 1, true)
+	err := publisher.awaitConfirmationLocked(context.Background(), 1, "event-1", true)
 	if !errors.Is(err, ErrPublishUnroutable) {
 		t.Fatalf("awaitConfirmationLocked() error = %v, want ErrPublishUnroutable", err)
+	}
+}
+
+func TestAwaitConfirmationConsumesReturnBeforeNextPublication(t *testing.T) {
+	publisher := confirmationTestPublisher()
+	firstResult := make(chan error, 1)
+	go func() {
+		firstResult <- publisher.awaitConfirmationLocked(context.Background(), 1, "event-1", true)
+	}()
+	publisher.returns <- amqp.Return{MessageId: "event-1"}
+	select {
+	case err := <-firstResult:
+		t.Fatalf("first awaitConfirmationLocked() returned before confirmation: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	publisher.confirms <- amqp.Confirmation{DeliveryTag: 1, Ack: true}
+	var err error
+	select {
+	case err = <-firstResult:
+	case <-time.After(time.Second):
+		t.Fatal("first awaitConfirmationLocked() did not finish after confirmation")
+	}
+	if !errors.Is(err, ErrPublishUnroutable) {
+		t.Fatalf("first awaitConfirmationLocked() error = %v, want ErrPublishUnroutable", err)
+	}
+
+	publisher.confirms <- amqp.Confirmation{DeliveryTag: 2, Ack: true}
+	err = publisher.awaitConfirmationLocked(context.Background(), 2, "event-2", true)
+	if err != nil {
+		t.Fatalf("second awaitConfirmationLocked() error = %v, want nil", err)
+	}
+}
+
+func TestAwaitConfirmationReturnsNackAfterReturnedMessage(t *testing.T) {
+	publisher := confirmationTestPublisher()
+	publisher.returns <- amqp.Return{MessageId: "event-1"}
+	publisher.confirms <- amqp.Confirmation{DeliveryTag: 1, Ack: false}
+
+	err := publisher.awaitConfirmationLocked(context.Background(), 1, "event-1", true)
+	if !errors.Is(err, ErrPublishNacked) {
+		t.Fatalf("awaitConfirmationLocked() error = %v, want ErrPublishNacked", err)
+	}
+}
+
+func TestAwaitConfirmationWaitsForDelayedConfirmation(t *testing.T) {
+	publisher := confirmationTestPublisher()
+	result := make(chan error, 1)
+	go func() {
+		result <- publisher.awaitConfirmationLocked(context.Background(), 1, "event-1", true)
+	}()
+
+	publisher.returns <- amqp.Return{MessageId: "event-1"}
+	select {
+	case err := <-result:
+		t.Fatalf("awaitConfirmationLocked() returned before confirmation: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	publisher.confirms <- amqp.Confirmation{DeliveryTag: 1, Ack: true}
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrPublishUnroutable) {
+			t.Fatalf("awaitConfirmationLocked() error = %v, want ErrPublishUnroutable", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("awaitConfirmationLocked() did not finish after confirmation")
 	}
 }
 
@@ -36,7 +103,7 @@ func TestAwaitConfirmationRejectsUnexpectedDeliveryTag(t *testing.T) {
 	publisher := confirmationTestPublisher()
 	publisher.confirms <- amqp.Confirmation{DeliveryTag: 2, Ack: true}
 
-	err := publisher.awaitConfirmationLocked(context.Background(), 1, false)
+	err := publisher.awaitConfirmationLocked(context.Background(), 1, "", false)
 	if !errors.Is(err, ErrPublisherConfirmationMismatch) {
 		t.Fatalf("awaitConfirmationLocked() error = %v, want confirmation mismatch", err)
 	}
@@ -63,11 +130,30 @@ func TestAwaitConfirmationHandlesChannelAndConnectionClosure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			publisher := confirmationTestPublisher()
 			test.send(publisher)
-			err := publisher.awaitConfirmationLocked(context.Background(), 1, false)
+			err := publisher.awaitConfirmationLocked(context.Background(), 1, "", false)
 			if !errors.Is(err, test.err) {
 				t.Fatalf("awaitConfirmationLocked() error = %v, want %v", err, test.err)
 			}
 		})
+	}
+}
+
+func TestAwaitConfirmationHandlesContextCancellation(t *testing.T) {
+	publisher := confirmationTestPublisher()
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		result <- publisher.awaitConfirmationLocked(ctx, 1, "event-1", true)
+	}()
+	cancel()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("awaitConfirmationLocked() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("awaitConfirmationLocked() did not finish after context cancellation")
 	}
 }
 
@@ -175,6 +261,9 @@ func testPublisherUnroutable(publisher *Publisher) error {
 	}
 	if !errors.Is(err, ErrPublishUnroutable) {
 		return fmt.Errorf("unroutable publish error = %v, want ErrPublishUnroutable", err)
+	}
+	if err := publisher.PublishOutbox(context.Background(), testOutboxEnvelope("message.created")); err != nil {
+		return fmt.Errorf("publish routable message after return: %w", err)
 	}
 	return nil
 }

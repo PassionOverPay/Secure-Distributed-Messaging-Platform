@@ -2,6 +2,7 @@ package devices
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"strings"
@@ -18,17 +19,19 @@ var (
 )
 
 type Registration struct {
-	Name              string
-	IdentityKeyPublic []byte
-	RegistrationID    int32
+	Name                string
+	IdentityKeyPublic   []byte
+	EncryptionKeyPublic []byte
+	RegistrationID      int32
 }
 
 type Device struct {
-	ID                string
-	UserID            string
-	Name              string
-	IdentityKeyPublic []byte
-	RegistrationID    int32
+	ID                  string
+	UserID              string
+	Name                string
+	IdentityKeyPublic   []byte
+	EncryptionKeyPublic []byte
+	RegistrationID      int32
 }
 
 type Repository interface {
@@ -51,7 +54,11 @@ func NormalizeRegistration(registration Registration) (Registration, error) {
 	if len(registration.IdentityKeyPublic) != ed25519.PublicKeySize || registration.RegistrationID <= 0 {
 		return Registration{}, ErrInvalidRegistration
 	}
+	if _, err := ecdh.P256().NewPublicKey(registration.EncryptionKeyPublic); err != nil {
+		return Registration{}, ErrInvalidRegistration
+	}
 
 	registration.IdentityKeyPublic = append([]byte(nil), registration.IdentityKeyPublic...)
+	registration.EncryptionKeyPublic = append([]byte(nil), registration.EncryptionKeyPublic...)
 	return registration, nil
 }

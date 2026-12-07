@@ -3,6 +3,7 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/elliptic"
 	"errors"
 	"fmt"
 	"strings"
@@ -86,17 +87,19 @@ func (r *fakeDeviceRepository) Register(
 	key := fmt.Sprintf("%s:%d", userID, registration.RegistrationID)
 	if existing, ok := r.registered[key]; ok {
 		if existing.Name != registration.Name ||
-			!bytes.Equal(existing.IdentityKeyPublic, registration.IdentityKeyPublic) {
+			!bytes.Equal(existing.IdentityKeyPublic, registration.IdentityKeyPublic) ||
+			!bytes.Equal(existing.EncryptionKeyPublic, registration.EncryptionKeyPublic) {
 			return devices.Device{}, devices.ErrRegistrationConflict
 		}
 		return existing, nil
 	}
 	device := devices.Device{
-		ID:                fmt.Sprintf("test-device-%d", registration.RegistrationID),
-		UserID:            userID,
-		Name:              registration.Name,
-		IdentityKeyPublic: append([]byte(nil), registration.IdentityKeyPublic...),
-		RegistrationID:    registration.RegistrationID,
+		ID:                  fmt.Sprintf("test-device-%d", registration.RegistrationID),
+		UserID:              userID,
+		Name:                registration.Name,
+		IdentityKeyPublic:   append([]byte(nil), registration.IdentityKeyPublic...),
+		EncryptionKeyPublic: append([]byte(nil), registration.EncryptionKeyPublic...),
+		RegistrationID:      registration.RegistrationID,
 	}
 	r.registered[key] = device
 	return device, nil
@@ -193,10 +196,12 @@ func requestEnrollmentToken(t *testing.T, service *Service, sender *mockEmailSen
 }
 
 func validDeviceRegistration(name string, registrationID int32) devices.Registration {
+	curve := elliptic.P256()
 	return devices.Registration{
-		Name:              name,
-		IdentityKeyPublic: bytes.Repeat([]byte{byte(registrationID)}, 32),
-		RegistrationID:    registrationID,
+		Name:                name,
+		IdentityKeyPublic:   bytes.Repeat([]byte{byte(registrationID)}, 32),
+		EncryptionKeyPublic: elliptic.Marshal(curve, curve.Params().Gx, curve.Params().Gy),
+		RegistrationID:      registrationID,
 	}
 }
 

@@ -38,10 +38,11 @@ type verifyOTPResponse struct {
 }
 
 type enrollDeviceRequest struct {
-	EnrollmentToken   string `json:"enrollment_token"`
-	DeviceName        string `json:"device_name"`
-	IdentityKeyPublic string `json:"identity_key_public"`
-	RegistrationID    int32  `json:"registration_id"`
+	EnrollmentToken     string `json:"enrollment_token"`
+	DeviceName          string `json:"device_name"`
+	IdentityKeyPublic   string `json:"identity_key_public"`
+	EncryptionKeyPublic string `json:"encryption_key_public"`
+	RegistrationID      int32  `json:"registration_id"`
 }
 
 type enrollDeviceResponse struct {
@@ -172,10 +173,16 @@ func (h *HTTPHandler) enrollDevice(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, ErrInvalidDeviceRegistration)
 		return
 	}
+	encryptionKeyPublic, err := base64.StdEncoding.Strict().DecodeString(request.EncryptionKeyPublic)
+	if err != nil || base64.StdEncoding.EncodeToString(encryptionKeyPublic) != request.EncryptionKeyPublic {
+		writeAuthError(w, ErrInvalidDeviceRegistration)
+		return
+	}
 	device, tokens, err := h.service.EnrollDeviceAndCreateSession(r.Context(), request.EnrollmentToken, devices.Registration{
-		Name:              request.DeviceName,
-		IdentityKeyPublic: identityKeyPublic,
-		RegistrationID:    request.RegistrationID,
+		Name:                request.DeviceName,
+		IdentityKeyPublic:   identityKeyPublic,
+		EncryptionKeyPublic: encryptionKeyPublic,
+		RegistrationID:      request.RegistrationID,
 	})
 	if err != nil {
 		writeAuthError(w, err)

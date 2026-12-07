@@ -188,6 +188,37 @@ func (m *Manager) SendToConnection(userID, deviceID, connectionID string, event 
 	return m.enqueue(conn, data)
 }
 
+func (m *Manager) SendToDevice(userID, deviceID string, event Envelope) error {
+	data, err := marshalEvent(event)
+	if err != nil {
+		return err
+	}
+
+	m.mu.RLock()
+	deviceConnections := m.byUser[userID][deviceID]
+	connections := make([]*connection, 0, len(deviceConnections))
+	for _, conn := range deviceConnections {
+		connections = append(connections, conn)
+	}
+	m.mu.RUnlock()
+	if len(connections) == 0 {
+		return ErrConnectionNotFound
+	}
+
+	sort.Slice(connections, func(i, j int) bool {
+		return connections[i].id < connections[j].id
+	})
+	var sendErr error
+	for _, conn := range connections {
+		if err := m.enqueue(conn, data); err == nil {
+			return nil
+		} else {
+			sendErr = errors.Join(sendErr, err)
+		}
+	}
+	return sendErr
+}
+
 func (m *Manager) SendToUser(userID string, event Envelope) error {
 	data, err := marshalEvent(event)
 	if err != nil {

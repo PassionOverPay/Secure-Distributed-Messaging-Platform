@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/auth"
+	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/conversations"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/config"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/postgres"
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/infrastructure/rabbitmq"
@@ -120,6 +121,25 @@ func run() error {
 		}
 	}()
 
+	messageDeliveryRepository := postgres.NewMessageDeliveryRepository(databasePool)
+	dispatcher, err := newMessageDeliveryDispatcher(messageDeliveryRepository, connectionManager)
+	if err != nil {
+		return err
+	}
+	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	consumerErrors := make(chan error, 1)
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		consumerErrors <- rabbitmq.ConsumeOutboxEvents(
+			shutdownContext,
+			settings.RabbitMQURL,
+			dispatcher.Handle,
+		)
+	}()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health/live", liveHandler)
 	mux.HandleFunc("/health/ready", readyHandler(publisher, databasePool, redisClient))
@@ -127,17 +147,21 @@ func run() error {
 	authHandler := auth.NewHTTPHandler(authService)
 	authHandler.SetSessionConnectionManager(connectionManager)
 	authHandler.RegisterRoutes(mux)
+	conversationService := conversations.NewService(postgres.NewConversationRepository(databasePool))
+	conversations.NewHTTPHandler(conversationService).RegisterRoutes(mux, authService.AuthenticationMiddleware)
 	messageService := messaging.NewSubmissionService(postgres.NewMessageRepository(databasePool))
 	mux.Handle(
 		"/conversations/{conversation_id}/messages",
 		authService.AuthenticationMiddleware(messaging.NewHTTPHandler(messageService)),
 	)
+	syncService := messaging.NewSyncService(messageDeliveryRepository)
+	messaging.NewSyncHTTPHandler(syncService).RegisterRoutes(mux, authService.AuthenticationMiddleware)
 	mux.Handle("/ws", webSocketHandler)
 
 	address := net.JoinHostPort("127.0.0.1", settings.APIPort)
 	server := &http.Server{
 		Addr:              address,
-		Handler:           mux,
+		Handler:           corsMiddleware(mux, settings.APIAllowedOrigins),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -152,22 +176,38 @@ func run() error {
 	}()
 	log.Printf("API listening on %s", address)
 
-	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	shutdown := func() error {
+		stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var shutdownErrors []error
+		if err := connectionManager.Shutdown(ctx); err != nil {
+			shutdownErrors = append(shutdownErrors, fmt.Errorf("shut down WebSocket connections: %w", err))
+		}
+		if err := server.Shutdown(ctx); err != nil {
+			shutdownErrors = append(shutdownErrors, fmt.Errorf("shut down API: %w", err))
+		}
+		select {
+		case <-consumerDone:
+		case <-ctx.Done():
+			shutdownErrors = append(shutdownErrors, fmt.Errorf("shut down RabbitMQ outbox consumer: %w", ctx.Err()))
+		}
+		return errors.Join(shutdownErrors...)
+	}
 
 	select {
 	case err := <-serverErrors:
-		return err
+		return errors.Join(err, shutdown())
+	case err := <-consumerErrors:
+		if shutdownContext.Err() != nil {
+			return shutdown()
+		}
+		if err != nil {
+			return errors.Join(fmt.Errorf("RabbitMQ outbox consumer stopped: %w", err), shutdown())
+		}
+		return errors.Join(errors.New("RabbitMQ outbox consumer stopped unexpectedly"), shutdown())
 	case <-shutdownContext.Done():
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := connectionManager.Shutdown(ctx); err != nil {
-			return fmt.Errorf("shut down WebSocket connections: %w", err)
-		}
-		if err := server.Shutdown(ctx); err != nil {
-			return fmt.Errorf("shut down API: %w", err)
-		}
-		return nil
+		return shutdown()
 	}
 }
 

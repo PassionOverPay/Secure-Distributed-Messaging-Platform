@@ -7,7 +7,7 @@ This document describes the broader conceptual model; the initial concrete schem
 | Entity | Purpose | Expected relationships |
 | --- | --- | --- |
 | `users` | Account-level identity and lifecycle data. | A user owns one or more devices and may participate in many conversations. |
-| `devices` | Registered client installations and device identity/lifecycle metadata. | A user may have multiple devices; each device belongs to one user and may publish identity keys and prekeys. |
+| `devices` | Registered client installations and device identity/lifecycle metadata. | Each device belongs to one user and stores an Ed25519 identity public key. Migration `000006_device_encryption_keys` adds an optional 65-byte P-256 ECDH public key for the experimental direct-message prototype; private keys remain client-side. |
 | `identity_keys` | Public identity-key material associated with a user/device identity. | Expected to be associated with a device; private identity keys are never stored by the server. Exact key rotation and history model remains open. |
 | `signed_prekeys` | Public signed prekeys published by a device for session establishment when the device is offline. | Each record belongs to a device and is authenticated by the associated identity key; lifecycle and replacement policy remain open. |
 | `one_time_prekeys` | Consumable public prekeys used to bootstrap sessions. | Each belongs to a device and should be claimed at most once through an atomic operation. |

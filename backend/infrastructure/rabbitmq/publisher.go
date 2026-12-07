@@ -12,9 +12,12 @@ import (
 )
 
 const (
-	QueueName          = "dev.events"
-	OutboxExchangeName = "messaging.events"
-	OutboxQueueName    = "messaging.events"
+	QueueName                    = "dev.events"
+	OutboxExchangeName           = "messaging.events"
+	OutboxQueueName              = "messaging.events"
+	OutboxDeadLetterExchangeName = "messaging.events.dead-letter"
+	OutboxDeadLetterQueueName    = "messaging.events.dead-letter"
+	outboxDeadLetterRoutingKey   = "dead-letter"
 )
 
 var (
@@ -72,21 +75,10 @@ func (p *Publisher) connectLocked() error {
 		_ = connection.Close()
 		return errors.New("declare RabbitMQ queue")
 	}
-	if err := channel.ExchangeDeclare(OutboxExchangeName, "topic", true, false, false, false, nil); err != nil {
+	if err := declareOutboxTopology(channel); err != nil {
 		_ = channel.Close()
 		_ = connection.Close()
-		return errors.New("declare outbox RabbitMQ exchange")
-	}
-	queue, err := channel.QueueDeclare(OutboxQueueName, true, false, false, false, nil)
-	if err != nil {
-		_ = channel.Close()
-		_ = connection.Close()
-		return errors.New("declare outbox RabbitMQ queue")
-	}
-	if err := channel.QueueBind(queue.Name, "#", OutboxExchangeName, false, nil); err != nil {
-		_ = channel.Close()
-		_ = connection.Close()
-		return errors.New("bind outbox RabbitMQ queue")
+		return err
 	}
 	if err := channel.Confirm(false); err != nil {
 		_ = channel.Close()
@@ -100,6 +92,39 @@ func (p *Publisher) connectLocked() error {
 	p.returns = channel.NotifyReturn(make(chan amqp.Return, 1))
 	p.channelClosed = channel.NotifyClose(make(chan *amqp.Error, 1))
 	p.connClosed = connection.NotifyClose(make(chan *amqp.Error, 1))
+	return nil
+}
+
+func declareOutboxTopology(channel *amqp.Channel) error {
+	if err := channel.ExchangeDeclare(OutboxExchangeName, "topic", true, false, false, false, nil); err != nil {
+		return errors.New("declare outbox RabbitMQ exchange")
+	}
+	if err := channel.ExchangeDeclare(
+		OutboxDeadLetterExchangeName, "direct", true, false, false, false, nil,
+	); err != nil {
+		return errors.New("declare outbox dead-letter RabbitMQ exchange")
+	}
+	deadLetterQueue, err := channel.QueueDeclare(
+		OutboxDeadLetterQueueName, true, false, false, false, nil,
+	)
+	if err != nil {
+		return errors.New("declare outbox dead-letter RabbitMQ queue")
+	}
+	if err := channel.QueueBind(
+		deadLetterQueue.Name, outboxDeadLetterRoutingKey, OutboxDeadLetterExchangeName, false, nil,
+	); err != nil {
+		return errors.New("bind outbox dead-letter RabbitMQ queue")
+	}
+	queue, err := channel.QueueDeclare(OutboxQueueName, true, false, false, false, amqp.Table{
+		"x-dead-letter-exchange":    OutboxDeadLetterExchangeName,
+		"x-dead-letter-routing-key": outboxDeadLetterRoutingKey,
+	})
+	if err != nil {
+		return errors.New("declare outbox RabbitMQ queue")
+	}
+	if err := channel.QueueBind(queue.Name, "#", OutboxExchangeName, false, nil); err != nil {
+		return errors.New("bind outbox RabbitMQ queue")
+	}
 	return nil
 }
 
@@ -155,7 +180,7 @@ func (p *Publisher) publish(
 		return fmt.Errorf("publish to RabbitMQ: %w", err)
 	}
 
-	if err := p.awaitConfirmationLocked(ctx, deliveryTag, mandatory); err != nil {
+	if err := p.awaitConfirmationLocked(ctx, deliveryTag, messageID, mandatory); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 			errors.Is(err, ErrPublisherChannelClosed) || errors.Is(err, ErrPublisherConnectionClosed) ||
 			errors.Is(err, ErrPublisherConfirmationMismatch) {
@@ -169,10 +194,22 @@ func (p *Publisher) publish(
 func (p *Publisher) awaitConfirmationLocked(
 	ctx context.Context,
 	deliveryTag uint64,
+	messageID string,
 	mandatory bool,
 ) error {
 	returns := p.returns
 	returned := false
+	var returnErr error
+	recordReturn := func(returnedMessage amqp.Return) {
+		if !mandatory {
+			return
+		}
+		returned = true
+		if returnedMessage.MessageId != messageID {
+			returnErr = fmt.Errorf("%w: returned message %q, want %q",
+				ErrPublisherConfirmationMismatch, returnedMessage.MessageId, messageID)
+		}
+	}
 	for {
 		select {
 		case confirmation, ok := <-p.confirms:
@@ -183,30 +220,36 @@ func (p *Publisher) awaitConfirmationLocked(
 				return fmt.Errorf("%w: got tag %d, want %d",
 					ErrPublisherConfirmationMismatch, confirmation.DeliveryTag, deliveryTag)
 			}
+			// A mandatory basic.return precedes its confirmation on the AMQP
+			// channel. Drain it here as well in case both notifications are ready.
+			for returns != nil {
+				select {
+				case returnedMessage, ok := <-returns:
+					if !ok {
+						returns = nil
+					} else {
+						recordReturn(returnedMessage)
+					}
+				default:
+					returns = nil
+				}
+			}
 			if !confirmation.Ack {
 				return ErrPublishNacked
 			}
-			if mandatory && !returned {
-				select {
-				case _, ok := <-returns:
-					if ok {
-						returned = true
-					}
-				default:
-				}
+			if returnErr != nil {
+				return returnErr
 			}
 			if returned {
 				return ErrPublishUnroutable
 			}
 			return nil
-		case _, ok := <-returns:
+		case returnedMessage, ok := <-returns:
 			if !ok {
 				returns = nil
 				continue
 			}
-			if mandatory {
-				returned = true
-			}
+			recordReturn(returnedMessage)
 		case <-p.channelClosed:
 			return ErrPublisherChannelClosed
 		case <-p.connClosed:

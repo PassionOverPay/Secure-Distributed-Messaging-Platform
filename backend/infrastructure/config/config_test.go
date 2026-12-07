@@ -18,6 +18,7 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	t.Setenv("API_PORT", "8181")
 	t.Setenv("REDIS_CHECK_KEY", "test:check")
 	t.Setenv("WS_ALLOWED_ORIGINS", "http://localhost:3000,https://app.example.test")
+	t.Setenv("API_ALLOWED_ORIGINS", "")
 	t.Setenv("OUTBOX_POLL_INTERVAL", "250ms")
 	t.Setenv("OUTBOX_BATCH_SIZE", "12")
 	t.Setenv("OUTBOX_LEASE_DURATION", "45s")
@@ -58,10 +59,48 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	if len(settings.WebSocketAllowedOrigins) != 2 || settings.WebSocketAllowedOrigins[0] != "http://localhost:3000" {
 		t.Fatalf("unexpected WebSocket origins: %v", settings.WebSocketAllowedOrigins)
 	}
+	if len(settings.APIAllowedOrigins) != 1 || settings.APIAllowedOrigins[0] != "http://127.0.0.1:5173" {
+		t.Fatalf("unexpected API origins: %v", settings.APIAllowedOrigins)
+	}
 	if settings.OutboxPollInterval != 250*time.Millisecond || settings.OutboxBatchSize != 12 ||
 		settings.OutboxLeaseDuration != 45*time.Second ||
 		settings.OutboxRetryBaseDelay != 2*time.Second || settings.OutboxRetryMaxDelay != time.Minute {
 		t.Fatalf("unexpected outbox settings: %+v", settings)
+	}
+}
+
+func TestLoadUsesConfiguredAPIOrigins(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
+	t.Setenv("OTP_HMAC_SECRET", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("RABBITMQ_URL", "amqp://user:password@localhost:5672/")
+	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
+	t.Setenv("WS_ALLOWED_ORIGINS", "http://localhost:3000")
+	setDefaultOutboxEnvironment(t)
+	t.Setenv("API_ALLOWED_ORIGINS", "http://127.0.0.1:5173,https://app.example.test")
+
+	settings, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settings.APIAllowedOrigins) != 2 ||
+		settings.APIAllowedOrigins[0] != "http://127.0.0.1:5173" ||
+		settings.APIAllowedOrigins[1] != "https://app.example.test" {
+		t.Fatalf("unexpected API origins: %v", settings.APIAllowedOrigins)
+	}
+}
+
+func TestLoadRejectsWildcardAPIOrigin(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/testdb")
+	t.Setenv("OTP_HMAC_SECRET", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("RABBITMQ_URL", "amqp://user:password@localhost:5672/")
+	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
+	t.Setenv("WS_ALLOWED_ORIGINS", "http://localhost:3000")
+	setDefaultOutboxEnvironment(t)
+	t.Setenv("API_ALLOWED_ORIGINS", "*")
+
+	_, err := Load()
+	if err == nil || err.Error() != "API_ALLOWED_ORIGINS must contain explicit HTTP or HTTPS origins without paths or wildcards" {
+		t.Fatalf("Load() error = %v, want explicit API origin validation", err)
 	}
 }
 
@@ -71,6 +110,7 @@ func TestLoadRejectsWildcardWebSocketOrigin(t *testing.T) {
 	t.Setenv("RABBITMQ_URL", "amqp://user:password@localhost:5672/")
 	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
 	t.Setenv("WS_ALLOWED_ORIGINS", "*")
+	t.Setenv("API_ALLOWED_ORIGINS", "")
 	setDefaultOutboxEnvironment(t)
 
 	_, err := Load()
@@ -127,6 +167,7 @@ func TestLoadRejectsInvalidOutboxSettings(t *testing.T) {
 
 func setDefaultOutboxEnvironment(t *testing.T) {
 	t.Helper()
+	t.Setenv("API_ALLOWED_ORIGINS", "")
 	t.Setenv("OUTBOX_POLL_INTERVAL", "")
 	t.Setenv("OUTBOX_BATCH_SIZE", "")
 	t.Setenv("OUTBOX_LEASE_DURATION", "")
