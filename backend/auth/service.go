@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"encoding/base64"
 	"errors"
+	"log"
 	"net"
 	"strings"
 	"time"
@@ -197,6 +198,7 @@ func (s *Service) EnrollDevice(
 	}
 	userID, found, err := s.store.GetValue(ctx, key)
 	if err != nil {
+		log.Printf("device enrollment token lookup failed: %v", err)
 		return devices.Device{}, ErrUnavailable
 	}
 	if !found {
@@ -204,6 +206,7 @@ func (s *Service) EnrollDevice(
 	}
 	consumed, err := s.store.CompareAndDelete(ctx, key, userID)
 	if err != nil {
+		log.Printf("device enrollment token consumption failed: %v", err)
 		return devices.Device{}, ErrUnavailable
 	}
 	if !consumed {
@@ -219,6 +222,7 @@ func (s *Service) EnrollDevice(
 	case errors.Is(err, devices.ErrUserUnavailable):
 		return devices.Device{}, ErrAccountDisabled
 	case err != nil:
+		log.Printf("device registration persistence failed: %v", err)
 		return devices.Device{}, ErrUnavailable
 	default:
 		return device, nil

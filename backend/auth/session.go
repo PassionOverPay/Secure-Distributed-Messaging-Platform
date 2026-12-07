@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/devices"
@@ -97,6 +98,7 @@ func (s *Service) CreateSession(ctx context.Context, userID, deviceID string) (T
 		ExpiresAt:        now.Add(sessionMaxValidity),
 	})
 	if err != nil {
+		log.Printf("authentication session persistence failed: %v", err)
 		return TokenPair{}, ErrUnavailable
 	}
 	return TokenPair{

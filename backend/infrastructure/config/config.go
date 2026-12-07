@@ -171,7 +171,7 @@ func parseWebSocketOrigins(value string) ([]string, error) {
 
 func parseAPIOrigins(value string) ([]string, error) {
 	if strings.TrimSpace(value) == "" {
-		value = "http://127.0.0.1:5173"
+		value = "http://127.0.0.1:5173,http://localhost:5173"
 	}
 	return parseExplicitOrigins(value, "API_ALLOWED_ORIGINS")
 }
@@ -202,6 +202,8 @@ func loadLocalEnvironment() error {
 	paths := []string{
 		".env.local",
 		filepath.Join("..", ".env.local"),
+		".env",
+		filepath.Join("..", ".env"),
 	}
 	for _, path := range paths {
 		_, err := os.Stat(path)
@@ -214,7 +216,6 @@ func loadLocalEnvironment() error {
 		if err := godotenv.Load(path); err != nil {
 			return errors.New("load local environment file")
 		}
-		return nil
 	}
 	return nil
 }

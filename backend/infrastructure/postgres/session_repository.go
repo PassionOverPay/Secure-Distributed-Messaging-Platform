@@ -3,10 +3,12 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/PassionOverPay/Secure-Distributed-Messaging-Platform/backend/auth"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -29,7 +31,7 @@ func (r *SessionRepository) CreateSession(
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return auth.Session{}, errors.New("create session")
+		return auth.Session{}, sessionPersistenceError("begin transaction", err)
 	}
 	defer rollbackTransaction(ctx, tx)
 
@@ -41,7 +43,7 @@ func (r *SessionRepository) CreateSession(
 		FOR UPDATE
 	`, params.UserID).Scan(&activeUserID)
 	if err != nil {
-		return auth.Session{}, errors.New("create session")
+		return auth.Session{}, sessionPersistenceError("lock active user", err)
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT id::text
@@ -50,7 +52,7 @@ func (r *SessionRepository) CreateSession(
 		FOR UPDATE
 	`, params.DeviceID, activeUserID).Scan(&activeDeviceID)
 	if err != nil {
-		return auth.Session{}, errors.New("create session")
+		return auth.Session{}, sessionPersistenceError("lock active device", err)
 	}
 
 	var session auth.Session
@@ -68,21 +70,32 @@ func (r *SessionRepository) CreateSession(
 		&session.ExpiresAt,
 	)
 	if err != nil {
-		return auth.Session{}, errors.New("create session")
+		return auth.Session{}, sessionPersistenceError("insert session", err)
 	}
 
 	err = tx.QueryRow(ctx, `
 		INSERT INTO session_refresh_tokens (id, session_id, family_id, token_hash, expires_at)
-		VALUES (gen_random_uuid(), $1, gen_random_uuid(), $2, LEAST($3, $4))
+		VALUES (
+			gen_random_uuid(), $1, gen_random_uuid(), $2,
+			LEAST($3::timestamptz, $4::timestamptz)
+		)
 		RETURNING expires_at
 	`, session.ID, params.RefreshTokenHash, params.RefreshExpiresAt, session.ExpiresAt).Scan(&session.RefreshExpiresAt)
 	if err != nil {
-		return auth.Session{}, errors.New("create session")
+		return auth.Session{}, sessionPersistenceError("insert refresh token", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return auth.Session{}, errors.New("create session")
+		return auth.Session{}, sessionPersistenceError("commit transaction", err)
 	}
 	return session, nil
+}
+
+func sessionPersistenceError(operation string, err error) error {
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) {
+		return fmt.Errorf("create session: %s failed (SQLSTATE %s)", operation, postgresError.Code)
+	}
+	return fmt.Errorf("create session: %s failed", operation)
 }
 
 func (r *SessionRepository) AuthenticateAccessToken(
@@ -247,7 +260,10 @@ func (r *SessionRepository) RotateRefreshToken(
 	var newRefreshID string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO session_refresh_tokens (id, session_id, family_id, token_hash, expires_at)
-		VALUES (gen_random_uuid(), $1, $2, $3, LEAST($4, $5))
+		VALUES (
+			gen_random_uuid(), $1, $2, $3,
+			LEAST($4::timestamptz, $5::timestamptz)
+		)
 		RETURNING id::text, expires_at
 	`, session.ID, familyID, params.NewRefreshHash, params.RefreshExpiresAt, session.ExpiresAt).Scan(
 		&newRefreshID,

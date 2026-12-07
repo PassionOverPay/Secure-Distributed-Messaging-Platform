@@ -19,7 +19,8 @@ The development server is available at `http://127.0.0.1:5173`. Set
 `VITE_API_BASE_URL` in `frontend/.env.local` to override the API address.
 Configure `API_ALLOWED_ORIGINS` on the backend to a comma-separated list of
 explicit frontend origins in production. The development default is
-`http://127.0.0.1:5173`; wildcard origins are rejected.
+`http://127.0.0.1:5173` and `http://localhost:5173`; wildcard origins are
+rejected.
 
 ## Authentication
 

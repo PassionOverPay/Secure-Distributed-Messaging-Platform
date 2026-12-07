@@ -3,6 +3,8 @@ package config
 import (
 	"encoding/base64"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -59,7 +61,9 @@ func TestLoadBuildsLocalURLsFromComposeCredentials(t *testing.T) {
 	if len(settings.WebSocketAllowedOrigins) != 2 || settings.WebSocketAllowedOrigins[0] != "http://localhost:3000" {
 		t.Fatalf("unexpected WebSocket origins: %v", settings.WebSocketAllowedOrigins)
 	}
-	if len(settings.APIAllowedOrigins) != 1 || settings.APIAllowedOrigins[0] != "http://127.0.0.1:5173" {
+	if len(settings.APIAllowedOrigins) != 2 ||
+		settings.APIAllowedOrigins[0] != "http://127.0.0.1:5173" ||
+		settings.APIAllowedOrigins[1] != "http://localhost:5173" {
 		t.Fatalf("unexpected API origins: %v", settings.APIAllowedOrigins)
 	}
 	if settings.OutboxPollInterval != 250*time.Millisecond || settings.OutboxBatchSize != 12 ||
@@ -127,6 +131,55 @@ func TestLoadRequiresPooledDatabaseURL(t *testing.T) {
 	_, err := Load()
 	if err == nil || err.Error() != "DATABASE_URL is required" {
 		t.Fatalf("Load() error = %v, want DATABASE_URL is required", err)
+	}
+}
+
+func TestLoadLocalEnvironmentLoadsParentFileAfterLocalFile(t *testing.T) {
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	child := filepath.Join(root, "backend")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(child, ".env.local"), []byte("OTP_HMAC_SECRET=local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env.local"), []byte("DATABASE_URL=postgres://test:test@localhost:5432/testdb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chdir(child); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(workingDirectory); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	})
+
+	originalDatabaseURL, hadDatabaseURL := os.LookupEnv("DATABASE_URL")
+	if err := os.Unsetenv("DATABASE_URL"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if hadDatabaseURL {
+			if err := os.Setenv("DATABASE_URL", originalDatabaseURL); err != nil {
+				t.Errorf("restore DATABASE_URL: %v", err)
+			}
+		} else if err := os.Unsetenv("DATABASE_URL"); err != nil {
+			t.Errorf("unset DATABASE_URL: %v", err)
+		}
+	})
+
+	if err := loadLocalEnvironment(); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("DATABASE_URL"); got != "postgres://test:test@localhost:5432/testdb" {
+		t.Fatalf("DATABASE_URL = %q, want parent .env.local value", got)
 	}
 }
 

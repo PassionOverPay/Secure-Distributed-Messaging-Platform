@@ -59,7 +59,7 @@ func run() error {
 	err = databasePool.Ping(startupContext)
 	cancelStartup()
 	if err != nil {
-		return errors.New("PostgreSQL startup ping failed")
+		return fmt.Errorf("PostgreSQL startup ping failed: %w", err)
 	}
 
 	redisClient, err := redisstore.New(settings.RedisURL)
@@ -164,10 +164,14 @@ func run() error {
 		Handler:           corsMiddleware(mux, settings.APIAllowedOrigins),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", address, err)
+	}
 
 	serverErrors := make(chan error, 1)
 	go func() {
-		err := server.ListenAndServe()
+		err := server.Serve(listener)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErrors <- err
 			return

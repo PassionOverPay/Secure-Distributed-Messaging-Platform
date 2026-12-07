@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -63,7 +64,7 @@ func run() error {
 	err = databasePool.Ping(startupCtx)
 	cancelStartup()
 	if err != nil {
-		return errors.New("PostgreSQL startup ping failed")
+		return fmt.Errorf("PostgreSQL startup ping failed: %w", err)
 	}
 
 	publisher, err := rabbitmq.NewPublisher(settings.RabbitMQURL)
